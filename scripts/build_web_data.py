@@ -1,4 +1,4 @@
-"""웹앱(docs/)이 읽는 JSON 데이터를 만든다. data/kospi_top30.parquet, data/kospi_index.csv → docs/data/"""
+"""웹앱(docs/)이 읽는 JSON 데이터를 만든다. data/kospi_top30.parquet, data/kospi_index.csv, data/macro.csv → docs/data/"""
 from __future__ import annotations
 
 import json
@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from kospi import fundamentals as kfund  # noqa: E402
 from kospi import index as kidx  # noqa: E402
+from kospi import macro as kmacro  # noqa: E402
 from kospi import marcap as mc  # noqa: E402
 
 OUT = ROOT / "docs" / "data"
@@ -73,12 +74,20 @@ def main() -> None:
         "d": [int(f"{d:%Y%m%d}") for d in idx["Date"]],
         **{k: [round(float(v), 2) for v in idx[c]] for k, c in zip("ohlc", ["Open", "High", "Low", "Close"])},
     })
+    macro = kmacro.load_macro()
+    packed = {}
+    for key, info in kmacro.SERIES.items():  # 최근 10년 일별 값
+        h = kmacro.history(macro, key)
+        packed[key] = {"name": info["name"], "unit": info["unit"],
+                       "d": [int(f"{d:%Y%m%d}") for d in h.index], "v": [round(float(v), 2) for v in h.values]}
+    dump(OUT / "macro.json", packed)
     fund = pack_fund(kfund.load_fundamentals())
     dump(OUT / "fund.json", fund)
     dump(OUT / "meta.json", {
         "fundDate": fund["date"],
         "topFirst": f"{dates.min():%Y%m%d}", "topLast": f"{dates.max():%Y%m%d}",
         "indexLast": f"{idx['Date'].max():%Y%m%d}" if len(idx) else None,
+        "macroLast": f"{macro['Date'].max():%Y%m%d}" if len(macro) else None,
         "built": pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M"),
     })
     print("top", dates.min().date(), "~", dates.max().date(), "| index rows", len(idx))
