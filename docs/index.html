@@ -374,8 +374,8 @@ async function viewMacro(el) {
         <div class="stat"><div class="k">10년 중 위치</div><div class="v">${pos}</div></div></div>
       <p class="note" style="margin:10px 0">최근 10년 평균보다 ${num(Math.abs(t.diff), 2)}${u}${gap}(${num(Math.abs(t.diffPct), 1)}%) ${t.diff > 0 ? "높습니다" : "낮습니다"}. 10년 범위는 ${num(s.v[t.iMin], 2)}${u}(${dash(s.d[t.iMin])}) ~ ${num(s.v[t.iMax], 2)}${u}(${dash(s.d[t.iMax])}), 중앙값 ${num(t.median, 2)}${u}.${k === "VIX" ? ` 지금 수준은 통상 ${vixLevel(t.cur)} 구간으로 봅니다.` : ""}</p>
       <div class="chart" id="mc-${k}"></div></section>`; }).join("") +
-    `<p class="note">VIX는 미국 S&amp;P 500 옵션에 반영된 향후 30일 예상 변동성으로 흔히 '공포지수'라고 부릅니다. '상위 10%'는 최근 10년 중 지금보다 높았던 날이 10%뿐이라는 뜻입니다. 값은 하루 한 번 올라오는 종가이며 보통 1~2 영업일 늦습니다. 투자 권유가 아닙니다.</p>
-    <footer>출처 미국 세인트루이스 연준 FRED (VIXCLS, DGS10)</footer>`;
+    `<p class="note">VIX는 미국 S&amp;P 500 옵션에 반영된 향후 30일 예상 변동성으로 흔히 '공포지수'라고 부릅니다. '상위 10%'는 최근 10년 중 지금보다 높았던 날이 10%뿐이라는 뜻입니다. 값은 실시간 시세가 아니라 일별 종가입니다. 미 10년물의 최근 약 3년 이전 구간은 주별 종가를 채운 값일 수 있어 그 구간의 최저·최고와 '10년 중 위치'는 일별 기준과 조금 다를 수 있습니다. 투자 권유가 아닙니다.</p>
+    <footer>출처 미국 세인트루이스 연준 FRED, 받지 못하면 네이버 금융</footer>`;
   redraw = () => draws.forEach(f => f()); // 화면에 붙인 뒤 render가 그린다
 }
 

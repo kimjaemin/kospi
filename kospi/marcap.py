@@ -18,6 +18,9 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 TOP_FILE = DATA_DIR / "kospi_top30.parquet"
 RECENT_FILE = DATA_DIR / "kospi_top30_recent.csv"  # 원본이 아직 올라오지 않은 최근 거래일의 임시 값
 PRICE_URL = "https://fchart.stock.naver.com/sise.nhn"
+MINUTE_URL = "https://api.stock.naver.com/chart/domestic/item/{code}/minute"
+REGULAR_END = "1530"  # 정규장 마감(HHMM)
+REGULAR_DAYS = 4  # 정규장 종가로 바로잡는 최근 거래일 수
 RAW_URL = "https://raw.githubusercontent.com/FinanceData/marcap/master/data/marcap-{year}.parquet"
 KEEP = 30
 COLS = ["Date", "Rank", "Code", "Name", "Close", "ChangesRatio", "Marcap", "Stocks"]
@@ -50,14 +53,39 @@ def load_top(with_recent: bool = True) -> pd.DataFrame:
     return df
 
 
+def fetch_regular_close(code: str, start: pd.Timestamp, end: pd.Timestamp, timeout: int = 15) -> pd.Series:
+    """분 단위 시세에서 날짜별 한국거래소 정규장(15:30까지) 마지막 체결가. 최근 며칠만 받을 수 있다."""
+    r = requests.get(MINUTE_URL.format(code=code), timeout=timeout,
+                     params={"startDateTime": f"{start:%Y%m%d}0900", "endDateTime": f"{end:%Y%m%d}{REGULAR_END}"},
+                     headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"})
+    r.raise_for_status()
+    out = {}
+    for x in r.json() or []:  # 시간순. 15:30 뒤는 시간외·대체거래소 체결이라 버린다
+        t = str(x["localDateTime"])
+        if t[8:12] <= REGULAR_END and x.get("currentPrice"):
+            out[pd.Timestamp(t[:8])] = float(x["currentPrice"])
+    return pd.Series(out, dtype=float)
+
+
 def fetch_daily_close(code: str, count: int = 15, timeout: int = 15) -> pd.Series:
-    """종목의 최근 일별 종가(네이버 금융 일별 시세, 한국거래소 정규장 기준). 장중에는 오늘 값이 현재가다."""
+    """종목의 최근 일별 종가. 장중에는 오늘 값이 현재가다.
+
+    네이버 일별 시세는 장 마감 뒤 대체거래소 시간외 가격으로 덮이므로,
+    최근 REGULAR_DAYS 거래일은 분 단위 시세의 한국거래소 정규장 종가로 바로잡는다.
+    """
     r = requests.get(PRICE_URL, params={"symbol": code, "timeframe": "day", "count": count, "requestType": 0},
                      headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
     r.raise_for_status()
     rows = [x.split("|") for x in re.findall(r'<item data="(.*?)"', r.text)]
     s = pd.Series({pd.Timestamp(x[0]): float(x[4]) for x in rows if len(x) >= 5 and float(x[4]) > 0})
-    return s.sort_index()
+    s = s.sort_index()
+    if len(s):
+        try:
+            reg = fetch_regular_close(code, s.index[-REGULAR_DAYS:][0], s.index[-1], timeout)
+            s.update(reg[reg.index.isin(s.index)])
+        except Exception:
+            pass  # 분 단위 시세를 못 받으면 일별 시세 그대로
+    return s
 
 
 def build_recent(base: pd.DataFrame, closes: dict[str, pd.Series]) -> pd.DataFrame:
