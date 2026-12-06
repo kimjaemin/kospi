@@ -51,23 +51,21 @@ def load_macro() -> pd.DataFrame:
     return pd.read_csv(MACRO_FILE, parse_dates=["Date"])
 
 
-def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None) -> tuple[pd.DataFrame, int]:
-    """새로 받은 일별 값(Date, VIX, US10Y)을 저장본과 합쳐 저장한다. 같은 날짜는 새 값이 이긴다."""
+def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None, fill_only: bool = False) -> tuple[pd.DataFrame, int]:
+    """새로 받은 일별 값(Date, VIX, US10Y)을 저장본과 합쳐 저장한다.
+
+    같은 날짜·같은 칸에 값이 둘 다 있으면 새 값이 이긴다. fill_only=True 이면 저장본이 이기고 빈 칸만 채운다.
+    """
     today = today or pd.Timestamp.today().normalize()
     start = today - pd.DateOffset(years=KEEP_YEARS)
     cur = load_macro()
     new = new.copy()
     new["Date"] = pd.to_datetime(new["Date"]).dt.normalize()
-    for k in SERIES:
-        if k not in new:
-            new[k] = float("nan")
-    out = new[COLS]
-    if len(cur):
-        both = cur.set_index("Date").reindex(cur["Date"].tolist() + [d for d in out["Date"] if d not in set(cur["Date"])])
-        both.update(out.set_index("Date"))  # 새 값이 비어 있는 칸은 저장본을 그대로 둔다
-        out = both.rename_axis("Date").reset_index()
-    out = out[out["Date"] >= start].dropna(how="all", subset=list(SERIES))
-    out = out.drop_duplicates("Date", keep="last").sort_values("Date").reset_index(drop=True)[COLS]
+    new = new.drop_duplicates("Date", keep="last").set_index("Date").reindex(columns=list(SERIES)).astype(float)
+    old = cur.set_index("Date").reindex(columns=list(SERIES)).astype(float)
+    out = old.combine_first(new) if fill_only else new.combine_first(old)
+    out = out.rename_axis("Date").sort_index().reset_index()
+    out = out[out["Date"] >= start].dropna(how="all", subset=list(SERIES)).reset_index(drop=True)[COLS]
     DATA_DIR.mkdir(exist_ok=True)
     out.to_csv(MACRO_FILE, index=False)
     return out, len(out) - len(cur)

@@ -90,7 +90,7 @@ def refresh_macro() -> tuple[pd.DataFrame, int]:
         hist = klive.macro_history()
         if hist is None or not len(hist):
             raise
-        return kmacro.merge_save(hist)
+        return kmacro.merge_save(hist, fill_only=True)  # FRED에서 받아 둔 값은 덮어쓰지 않는다
 
 
 @st.cache_data(ttl=3600, show_spinner="공포지수·국채금리를 확인하는 중…")
@@ -459,10 +459,12 @@ def page_macro() -> None:
     series = {key: macro_block(df, key, q.get(key)) for key in kmacro.SERIES}
     st.caption("VIX는 미국 S&P 500 옵션에 반영된 향후 30일 예상 변동성으로, 흔히 '공포지수'라고 부릅니다. "
                "통상 15 미만은 안정, 20 이상은 불안, 30 이상은 공포 구간으로 봅니다. "
-               "미국 10년물 국채금리는 10년 만기 미 국채의 시장 수익률입니다. 평균은 단순 산술평균이며 투자 권유가 아닙니다.")
+               "미국 10년물 국채금리는 10년 만기 미 국채의 시장 수익률입니다. 평균은 단순 산술평균이며 투자 권유가 아닙니다. "
+               "일별 값은 미국 세인트루이스 연준 FRED에서 받고, 받지 못하면 네이버 금융 이력을 씁니다. "
+               "네이버 이력을 쓸 때 미 10년물의 최근 약 3년 이전 구간은 주별 종가를 채운 값이라, 그 구간의 최저·최고와 '10년 중 위치'는 일별 기준과 조금 다를 수 있습니다.")
     if not any(len(s) for s in series.values()):  # 저장본도 실시간 값도 없으면 표를 만들지 않는다
         return
-    table = pd.concat(series, axis=1).rename(columns={k: v["name"] for k, v in kmacro.SERIES.items()})
+    table = pd.concat(series, axis=1, sort=True).rename(columns={k: v["name"] for k, v in kmacro.SERIES.items()})
     table.index.name = "날짜"
     table = table.sort_index(ascending=False).reset_index()
     table["날짜"] = table["날짜"].dt.strftime("%Y-%m-%d")
