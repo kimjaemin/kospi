@@ -76,8 +76,8 @@ def main() -> None:
     })
     macro = kmacro.load_macro()
     packed = {}
-    for key, info in kmacro.SERIES.items():  # 최근 10년 일별 값
-        h = kmacro.history(macro, key)
+    for key, info in kmacro.SERIES.items():  # 최근 20년 일별 값(웹앱이 10년·20년 평균을 계산한다)
+        h = kmacro.history(macro, key, years=max(kmacro.PERIODS))
         packed[key] = {"name": info["name"], "unit": info["unit"],
                        "d": [int(f"{d:%Y%m%d}") for d in h.index], "v": [round(float(v), 2) for v in h.values]}
     dump(OUT / "macro.json", packed)
