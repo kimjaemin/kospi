@@ -1,4 +1,6 @@
-"""코스피 분석기: 시가총액 상위 종목과 코스피 지수를 일별·월별·연도별로 본다.
+"""랑랑 코스피 분석기: 시가총액 상위 종목, 코스피 지수, 시장 지표(공포지수·미 10년물 금리)를 본다.
+
+화면은 정해진 주기로 스스로 다시 그려지고, 실시간 시세가 있으면 최신 값에 반영한다.
 
 실행: streamlit run app.py
 """
@@ -14,12 +16,15 @@ from kospi import analysis as kana
 from kospi import earnings as kearn
 from kospi import fundamentals as kfund
 from kospi import index as kidx
+from kospi import live as klive
+from kospi import macro as kmacro
 from kospi import marcap as mc
 
 UP, DOWN, LINE = "#d6453d", "#2f6fd0", "#2f6fd0"  # 국내 관례: 상승 빨강, 하락 파랑
 JO = 1e12  # 1조원
+LIVE_TTL = 10  # 실시간 시세를 다시 받는 최소 간격(초)
 
-st.set_page_config(page_title="코스피 분석기", page_icon="📈", layout="wide")
+st.set_page_config(page_title="랑랑 코스피 분석기", page_icon="📈", layout="wide")
 
 
 # ---------- 데이터 ----------
@@ -31,18 +36,21 @@ def last_weekday(now: dt.datetime) -> pd.Timestamp:
     return pd.Timestamp(d)
 
 
-@st.cache_data(ttl=6 * 3600, show_spinner="시가총액 데이터를 확인하는 중…")
+@st.cache_data(ttl=3600, show_spinner="시가총액 데이터를 확인하는 중…")
 def get_top() -> tuple[pd.DataFrame, str | None]:
     df = mc.load_top()
     if len(df) and df["Date"].max() >= last_weekday(dt.datetime.now()):
         return df, None
     try:
-        return mc.update_top()[0], None
+        mc.update_top()
+        if mc.load_top(with_recent=False)["Date"].max() < last_weekday(dt.datetime.now()):
+            mc.update_recent()  # 원본이 아직이면 최근 거래일을 일별 시세로 채운다
+        return mc.load_top(), None
     except Exception as e:  # 오프라인이어도 저장된 데이터로 계속 쓴다
         return df, f"시가총액 데이터를 새로 받지 못해 저장된 데이터를 보여줍니다. ({type(e).__name__})"
 
 
-@st.cache_data(ttl=6 * 3600, show_spinner="코스피 지수를 확인하는 중…")
+@st.cache_data(ttl=600, show_spinner="코스피 지수를 확인하는 중…")
 def get_index() -> tuple[pd.DataFrame, str | None]:
     df = kidx.load_index()
     if len(df) and df["Date"].max() >= last_weekday(dt.datetime.now()):
@@ -53,7 +61,7 @@ def get_index() -> tuple[pd.DataFrame, str | None]:
         return df, f"코스피 지수를 새로 받지 못해 저장된 데이터를 보여줍니다. ({type(e).__name__})"
 
 
-@st.cache_data(ttl=24 * 3600, show_spinner="종목 지표(PER·PBR·EPS)를 확인하는 중…")
+@st.cache_data(ttl=3 * 3600, show_spinner="종목 지표(PER·PBR·EPS)를 확인하는 중…")
 def get_fund() -> tuple[pd.DataFrame, str | None]:
     df = kfund.load_fundamentals()
     if len(df) and pd.Timestamp(str(df["Date"].iloc[0])) >= last_weekday(dt.datetime.now()):
@@ -75,6 +83,85 @@ def get_analysis() -> tuple[dict, str | None]:
         except Exception:
             pass  # 새로 받지 못하면 저장된 것으로 만든다
     return kana.build_all(fund, earn), earn.get("date")
+
+
+def refresh_macro() -> tuple[pd.DataFrame, int]:
+    """공포지수·국채금리 일별 값을 새로 받는다. FRED가 안 되면 실시간 시세 모듈의 일별 이력으로 대신한다."""
+    try:
+        return kmacro.update_macro()
+    except Exception:
+        hist = klive.macro_history()
+        if hist is None or not len(hist):
+            raise
+        return kmacro.merge_save(hist, fill_only=True)  # FRED에서 받아 둔 값은 덮어쓰지 않는다
+
+
+@st.cache_data(ttl=3600, show_spinner="공포지수·국채금리를 확인하는 중…")
+def get_macro() -> tuple[pd.DataFrame, str | None]:
+    df = kmacro.load_macro()
+    # FRED에는 1~2 영업일 늦게 올라오므로 저장본이 이틀 안쪽이면 다시 받지 않는다
+    if len(df) and df["Date"].max() >= last_weekday(dt.datetime.now()) - pd.Timedelta(days=2):
+        return df, None
+    try:
+        return refresh_macro()[0], None
+    except Exception as e:
+        return df, f"공포지수·국채금리를 새로 받지 못해 저장된 데이터를 보여줍니다. ({type(e).__name__})"
+
+
+@st.cache_data(ttl=LIVE_TTL, show_spinner=False)
+def live_indices() -> dict:
+    """VIX·미 10년물·코스피 지수의 실시간 시세. 받지 못하면 빈 dict."""
+    try:
+        return klive.index_quotes()
+    except Exception:
+        return {}
+
+
+@st.cache_data(ttl=LIVE_TTL, show_spinner=False)
+def live_stocks(codes: tuple[str, ...]) -> dict:
+    try:
+        return klive.stock_quotes(codes)
+    except Exception:
+        return {}
+
+
+def with_live_top(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Timestamp | None]:
+    """가장 최근 거래일의 상위 종목에 실시간 현재가를 반영한 하루치를 덧붙인다(또는 그날을 바꾼다).
+
+    시가총액은 그날의 시가총액 × 현재가 ÷ 그날 종가로 환산한다(상장주식수는 그대로라고 본다).
+    (데이터, 실시간 시세 시각)을 돌려주고, 실시간 시세가 없으면 시각은 None.
+    """
+    if raw.empty:
+        return raw, None
+    last = raw["Date"].max()
+    base = raw[raw["Date"] == last].copy()
+    q = live_stocks(tuple(sorted(base["Code"])))
+    base = base[base["Code"].isin(q)]
+    if len(base) < 0.8 * (raw["Date"] == last).sum():
+        return raw, None
+    at = max(q[c]["time"] for c in base["Code"])
+    if at.normalize() < last:
+        return raw, None
+    price = base["Code"].map(lambda c: q[c]["price"])
+    prev = base["Code"].map(lambda c: q[c].get("prev"))
+    base["Marcap"] = base["Marcap"] * price / base["Close"]
+    base["ChangesRatio"] = ((price / prev - 1) * 100).where(prev.notna(), base["ChangesRatio"])
+    base["Close"] = price
+    base["Date"] = at.normalize()
+    out = pd.concat([raw[raw["Date"] != at.normalize()], base], ignore_index=True)
+    return out, at
+
+
+def with_live_index(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Timestamp | None]:
+    """코스피 지수에 실시간 현재가를 오늘 치로 덧붙인다(또는 그날을 바꾼다)."""
+    q = live_indices().get("KOSPI")
+    if not q or raw.empty or q["time"].normalize() < raw["Date"].max():
+        return raw, None
+    day, p = q["time"].normalize(), q["price"]
+    row = {"Date": day, "Open": q.get("open") or p, "High": max(q.get("high") or p, p),
+           "Low": min(q.get("low") or p, p), "Close": p}
+    out = pd.concat([raw[raw["Date"] != day], pd.DataFrame([row])], ignore_index=True)
+    return out, q["time"]
 
 
 VERDICT_ICON = {"저평가 구간": "🔵", "고평가 구간": "🔴", "중립": "⚪", "판단 보류": "➖"}
@@ -111,16 +198,23 @@ def fund_table(codes: pd.Series) -> tuple[pd.DataFrame, str | None]:
     return out.merge(f, on="Code", how="left"), str(fund["Date"].iloc[0])[:10]
 
 
-def detail(top: pd.DataFrame, day: pd.Timestamp, title: str) -> None:
+def detail(top: pd.DataFrame, day: pd.Timestamp, title: str, live_at: pd.Timestamp | None = None) -> None:
+    """live_at: 이 날짜의 값이 실시간 시세이면 그 시각."""
+    live = live_at is not None and live_at.normalize() == day
+    px = "현재가(원)" if live else "종가(원)"
     d = top[top["Date"] == day].copy()
     d["조원"] = d["Marcap"] / JO
     n = len(d)
     st.subheader(title)
-    st.caption(f"기준일 {day:%Y-%m-%d} 종가 · 상위 {n}개 합계 {d['조원'].sum():,.1f}조원")
+    if live:
+        st.caption(f"🟢 실시간 시세 {live_at:%Y-%m-%d %H:%M:%S} 기준 · 상위 {n}개 합계 {d['조원'].sum():,.1f}조원 · "
+                   "시가총액은 직전 거래일 시가총액에 현재가를 반영해 환산한 값입니다.")
+    else:
+        st.caption(f"기준일 {day:%Y-%m-%d} 종가 · 상위 {n}개 합계 {d['조원'].sum():,.1f}조원")
     f, fund_day = fund_table(d["Code"])
     table = pd.DataFrame({
         "순위": d["Rank"].values, "종목명": d["Name"].values, "종목코드": d["Code"].values,
-        "시가총액(조원)": d["조원"].values, "종가(원)": d["Close"].values, "등락률(%)": d["ChangesRatio"].values,
+        "시가총액(조원)": d["조원"].values, px: d["Close"].values, "등락률(%)": d["ChangesRatio"].values,
     })
     if fund_day:
         table.insert(3, "사업분야(업종)", f["Sector"].values)
@@ -132,7 +226,7 @@ def detail(top: pd.DataFrame, day: pd.Timestamp, title: str) -> None:
     st.dataframe(
         table, hide_index=True, width="stretch", height=38 + 35 * n,
         column_config={
-            "종가(원)": won, "등락률(%)": two, "시가총액(조원)": st.column_config.NumberColumn(format="%.1f"),
+            px: won, "등락률(%)": two, "시가총액(조원)": st.column_config.NumberColumn(format="%.1f"),
             "PER": two, "업종 PER": two, "PBR": two, "업종 PBR": two, "EPS(원)": won, "업종 평균 EPS(원)": won,
         },
     )
@@ -177,19 +271,23 @@ def page_top(basis: str, exclude_pref: bool, n: int) -> None:
     if raw.empty:
         st.error("시가총액 데이터가 없습니다. 인터넷 연결을 확인한 뒤 '데이터 새로 받기'를 눌러 주세요.")
         return
+    stored_last = raw["Date"].max()
+    raw, live_at = with_live_top(raw)
     top = mc.top_n(raw, n, exclude_pref)
     days = pd.DatetimeIndex(sorted(top["Date"].unique()))
     first, last = days.min(), days.max()
     st.title(f"코스피 시가총액 상위 {n}")
-    st.caption(f"데이터 기간 {first:%Y-%m-%d} ~ {last:%Y-%m-%d} · 출처 한국거래소 전종목 시세(marcap 데이터셋)"
-               + (" · 우선주 제외" if exclude_pref else " · 우선주 포함"))
+    st.caption(f"데이터 기간 {first:%Y-%m-%d} ~ {stored_last:%Y-%m-%d} · 출처 한국거래소 전종목 시세(marcap 데이터셋)"
+               + (" · 우선주 제외" if exclude_pref else " · 우선주 포함")
+               + (f" · 실시간 시세 반영({live_at:%m-%d %H:%M})" if live_at is not None else ""))
 
     if basis == "일별":
-        pick = st.date_input("날짜", last.date(), min_value=first.date(), max_value=last.date())
+        latest = st.toggle("항상 최신 날짜 보기", True, help="켜 두면 새 거래일이나 실시간 시세가 들어올 때 자동으로 따라갑니다.")
+        pick = last.date() if latest else st.date_input("날짜", last.date(), min_value=first.date(), max_value=last.date())
         day = mc.trading_day_on_or_before(days, pick)
         if day.date() != pick:
             st.info(f"{pick:%Y-%m-%d}은 휴장일이라 직전 거래일({day:%Y-%m-%d}) 기준으로 보여줍니다.")
-        detail(top, day, f"{day:%Y년 %m월 %d일} 시가총액 상위 {n}")
+        detail(top, day, f"{day:%Y년 %m월 %d일} 시가총액 상위 {n}", live_at)
 
     elif basis == "월별":
         ends = mc.period_end_dates(days, "M")
@@ -199,7 +297,7 @@ def page_top(basis: str, exclude_pref: bool, n: int) -> None:
         in_year = ends[ends.year == year]
         month = c2.selectbox("월", list(in_year.month), index=len(in_year) - 1, format_func=lambda m: f"{m}월")
         day = in_year[in_year.month == month][0]
-        detail(top, day, f"{year}년 {month}월 말 시가총액 상위 {n}" if day != last else f"{year}년 {month}월 시가총액 상위 {n} (최근 거래일)")
+        detail(top, day, f"{year}년 {month}월 말 시가총액 상위 {n}" if day != last else f"{year}년 {month}월 시가총액 상위 {n} (최근 거래일)", live_at)
         st.subheader(f"{year}년 월별 순위 변화")
         matrix(top, in_year, "%m월", "각 월의 마지막 거래일 기준입니다.")
 
@@ -209,7 +307,7 @@ def page_top(basis: str, exclude_pref: bool, n: int) -> None:
         lo, hi = st.select_slider("연도 범위", years, value=(max(years[0], years[-1] - 9), years[-1]))
         year = st.selectbox("자세히 볼 연도", [y for y in reversed(years) if lo <= y <= hi])
         day = ends[ends.year == year][0]
-        detail(top, day, f"{year}년 말 시가총액 상위 {n}" if day != last else f"{year}년 시가총액 상위 {n} (최근 거래일)")
+        detail(top, day, f"{year}년 말 시가총액 상위 {n}" if day != last else f"{year}년 시가총액 상위 {n} (최근 거래일)", live_at)
         st.subheader(f"{lo}~{hi}년 연도별 순위 변화")
         matrix(top, ends[(ends.year >= lo) & (ends.year <= hi)], "%Y",
                f"각 연도의 마지막 거래일 기준입니다. {last.year}년은 {last:%m월 %d일} 기준입니다.")
@@ -246,9 +344,12 @@ def page_index(basis: str) -> None:
     if raw.empty:
         st.error("코스피 지수 데이터가 없습니다. 인터넷 연결을 확인한 뒤 '데이터 새로 받기'를 눌러 주세요.")
         return
+    raw, live_at = with_live_index(raw)
+    raw = raw.sort_values("Date").reset_index(drop=True)
     first, last = raw["Date"].min(), raw["Date"].max()
     st.title("코스피 지수")
-    st.caption(f"데이터 기간 {first:%Y-%m-%d} ~ {last:%Y-%m-%d} · 출처 네이버 금융·FinanceDataReader")
+    st.caption(f"데이터 기간 {first:%Y-%m-%d} ~ {last:%Y-%m-%d} · 출처 네이버 금융·FinanceDataReader"
+               + (f" · 🟢 실시간 시세 {live_at:%Y-%m-%d %H:%M:%S} 반영" if live_at is not None else ""))
 
     if basis == "일별":
         d = kidx.resample(raw, "D")
@@ -285,7 +386,10 @@ def page_index(basis: str) -> None:
     base = base.iloc[-1] if len(base) else d["Open"].iloc[0]
     hi_row, lo_row = d.loc[d["High"].idxmax()], d.loc[d["Low"].idxmin()]
     c = st.columns(4)
-    c[0].metric(f"종가 ({d['Date'].iloc[-1]:%Y-%m-%d})", f"{d['Close'].iloc[-1]:,.2f}")
+    is_live = live_at is not None and d["Date"].iloc[-1] == last
+    day_chg = raw["Close"].pct_change().iloc[-1] * 100 if d["Date"].iloc[-1] == last and len(raw) > 1 else None
+    c[0].metric(f"현재가 (실시간 {live_at:%m-%d %H:%M})" if is_live else f"종가 ({d['Date'].iloc[-1]:%Y-%m-%d})",
+                f"{d['Close'].iloc[-1]:,.2f}", None if day_chg is None else f"{day_chg:+.2f}% (전일 대비)", delta_color="inverse")
     c[1].metric("기간 등락률", f"{(d['Close'].iloc[-1] / base - 1) * 100:+.2f}%")
     c[2].metric(f"기간 최고 ({hi_row['Date']:{fmt}})", f"{hi_row['High']:,.2f}")
     c[3].metric(f"기간 최저 ({lo_row['Date']:{fmt}})", f"{lo_row['Low']:,.2f}")
@@ -303,19 +407,98 @@ def page_index(basis: str) -> None:
                        f"kospi_index_{basis}.csv", "text/csv")
 
 
+# ---------- 시장 지표: 공포지수·미 10년물 금리 ----------
+def macro_block(df: pd.DataFrame, key: str, quote: dict | None) -> pd.Series:
+    info = kmacro.SERIES[key]
+    unit = info["unit"]
+    qday = (quote.get("day") or quote["time"].normalize()) if quote else None  # 미국 지표는 현지 날짜로 맞춘다
+    s = kmacro.history(df, key, quote["price"] if quote else None, qday)
+    m = kmacro.summary(s)
+    st.subheader(info["name"])
+    if not m:
+        st.info("데이터가 아직 없습니다. '데이터 새로 받기'를 눌러 주세요.")
+        return s
+    live = bool(quote) and qday == m["date"]
+    prev = quote.get("prev") if live and quote.get("prev") else m["prev"]
+    gap = "p" if unit == "%" else ""  # 금리 차이는 %포인트
+    c = st.columns(4)
+    c[0].metric(f"현재 (실시간 {quote['time']:%m-%d %H:%M})" if live else f"최근 값 ({m['date']:%Y-%m-%d} 종가)",
+                f"{m['current']:.2f}{unit}", f"{m['current'] - prev:+.2f}{unit}{gap} (전일 대비)", delta_color="inverse")
+    c[1].metric("최근 10년 평균", f"{m['mean']:.2f}{unit}")
+    c[2].metric("10년 평균 대비", f"{m['diff']:+.2f}{unit}{gap}", f"{m['diff_pct']:+.1f}%", delta_color="inverse")
+    c[3].metric("10년 중 위치", f"상위 {max(round(100 - m['pctile']), 1)}%" if m["pctile"] >= 50 else f"하위 {max(round(m['pctile']), 1)}%",
+                help="최근 10년의 일별 값 가운데 지금 값이 놓인 자리입니다. '상위 10%'는 지금보다 높았던 날이 10%뿐이라는 뜻입니다. 1% 안쪽은 1%로 표시합니다.")
+    word = "높습니다" if m["diff"] > 0 else "낮습니다"
+    text = (f"현재 **{m['current']:.2f}{unit}** 로 최근 10년 평균 **{m['mean']:.2f}{unit}** 보다 "
+            f"**{abs(m['diff']):.2f}{unit}{gap}({abs(m['diff_pct']):.1f}%) {word}**. "
+            f"최근 10년({m['first']:%Y-%m-%d}~) 범위는 {m['min']:.2f}{unit}({m['min_date']:%Y-%m-%d}) ~ "
+            f"{m['max']:.2f}{unit}({m['max_date']:%Y-%m-%d}), 중앙값은 {m['median']:.2f}{unit} 입니다.")
+    if key == "VIX":
+        text += f" 지금 수준은 통상 **{kmacro.vix_level(m['current'])}** 구간으로 봅니다."
+    st.markdown(text)
+    fig = go.Figure(go.Scatter(x=s.index, y=s.values, mode="lines", line=dict(color=LINE, width=1.5), name=info["name"],
+                               hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f}" + unit + "<extra></extra>"))
+    fig.add_hline(y=m["mean"], line_dash="dash", line_color="#888", annotation_text=f"10년 평균 {m['mean']:.2f}{unit}",
+                  annotation_position="top left")
+    fig.add_trace(go.Scatter(x=[m["date"]], y=[m["current"]], mode="markers+text", marker=dict(color=UP, size=9),
+                             text=[f"{m['current']:.2f}{unit}"], textposition="middle left", name="현재",
+                             hovertemplate="현재 %{y:.2f}" + unit + "<extra></extra>"))
+    fig.update_layout(height=340, margin=dict(l=0, r=10, t=10, b=0), showlegend=False, hovermode="x",
+                      yaxis_title=info["name"] + (f"({unit})" if unit else ""))
+    st.plotly_chart(fig, width="stretch", key=f"macro_{key}")
+    return s
+
+
+def page_macro() -> None:
+    df, warn = get_macro()
+    if warn:
+        st.warning(warn)
+    q = live_indices()
+    st.title("시장 지표: 공포지수와 미국 10년물 국채금리")
+    stored = f"{df['Date'].max():%Y-%m-%d}" if len(df) else "없음"
+    st.caption(f"최근 10년 일별 종가의 평균과 지금 값을 비교합니다. 저장된 마지막 날짜 {stored}."
+               + (f" 🟢 현재 값은 실시간 시세({(q.get('VIX') or q.get('US10Y')).get('source', '')}, 거래소 사정에 따라 15분 안팎 지연될 수 있음)입니다." if q.get("VIX") or q.get("US10Y")
+                  else " 실시간 시세를 받지 못해 저장된 최근 종가를 보여줍니다."))
+    series = {key: macro_block(df, key, q.get(key)) for key in kmacro.SERIES}
+    st.caption("VIX는 미국 S&P 500 옵션에 반영된 향후 30일 예상 변동성으로, 흔히 '공포지수'라고 부릅니다. "
+               "통상 15 미만은 안정, 20 이상은 불안, 30 이상은 공포 구간으로 봅니다. "
+               "미국 10년물 국채금리는 10년 만기 미 국채의 시장 수익률입니다. 평균은 단순 산술평균이며 투자 권유가 아닙니다. "
+               "일별 값은 미국 세인트루이스 연준 FRED에서 받고, 받지 못하면 네이버 금융 이력을 씁니다. "
+               "네이버 이력을 쓸 때 미 10년물의 최근 약 3년 이전 구간은 주별 종가를 채운 값이라, 그 구간의 최저·최고와 '10년 중 위치'는 일별 기준과 조금 다를 수 있습니다.")
+    if not any(len(s) for s in series.values()):  # 저장본도 실시간 값도 없으면 표를 만들지 않는다
+        return
+    table = pd.concat(series, axis=1, sort=True).rename(columns={k: v["name"] for k, v in kmacro.SERIES.items()})
+    table.index.name = "날짜"
+    table = table.sort_index(ascending=False).reset_index()
+    table["날짜"] = table["날짜"].dt.strftime("%Y-%m-%d")
+    with st.expander("최근 10년 일별 값 보기"):
+        st.dataframe(table, hide_index=True, width="stretch",
+                     column_config={c: st.column_config.NumberColumn(format="%.2f") for c in table.columns[1:]})
+    st.download_button("CSV 내려받기", table.to_csv(index=False).encode("utf-8-sig"), "macro_10y.csv", "text/csv")
+
+
 # ---------- 화면 ----------
+PAGES = ["시가총액 상위 종목", "코스피 지수", "시장 지표(공포지수·금리)"]
 with st.sidebar:
-    st.header("코스피 분석기")
-    page = st.radio("보기", ["시가총액 상위 종목", "코스피 지수"])
-    basis = st.radio("기준", ["일별", "월별", "연도별"], horizontal=True)
+    st.header("랑랑 코스피 분석기")
+    page = st.radio("보기", PAGES)
+    basis = "일별"
+    if page != PAGES[2]:
+        basis = st.radio("기준", ["일별", "월별", "연도별"], horizontal=True)
     exclude_pref, top_count = False, 20
-    if page == "시가총액 상위 종목":
+    if page == PAGES[0]:
         top_count = st.radio("순위 범위", [10, 20], index=1, horizontal=True, format_func=lambda v: f"상위 {v}")
         exclude_pref = st.checkbox("우선주 제외", help="삼성전자우 같은 우선주를 순위에서 뺍니다.")
     st.divider()
+    auto = st.toggle("실시간 자동 갱신", True, help="정해진 주기마다 화면을 다시 그리고 최신 시세와 새 데이터를 반영합니다.")
+    every = st.select_slider("갱신 주기", [10, 30, 60, 300], value=30, disabled=not auto,
+                             format_func=lambda v: f"{v}초" if v < 60 else f"{v // 60}분")
+    if not klive.AVAILABLE:
+        st.caption("이 설치본에는 실시간 시세 기능이 없어 저장된 일별 데이터만 자동으로 갱신합니다.")
     if st.button("데이터 새로 받기"):
         st.cache_data.clear()
-        for name, fn, unit in [("시가총액", mc.update_top, "거래일 추가"), ("코스피 지수", kidx.update_index, "거래일 추가"),
+        for name, fn, unit in [("시가총액", mc.update_top, "거래일 추가"), ("최근 거래일 시세", mc.update_recent, "거래일 채움"), ("코스피 지수", kidx.update_index, "거래일 추가"),
+                             ("공포지수·국채금리", refresh_macro, "일 추가"),
                              ("종목 지표", kfund.update_fundamentals, "종목"), ("실적·전망치", kearn.update_earnings, "종목")]:
             try:
                 with st.spinner(f"{name} 받는 중…"):
@@ -323,7 +506,18 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"{name} 실패: {e}")
 
-if page == "시가총액 상위 종목":
-    page_top(basis, exclude_pref, top_count)
-else:
-    page_index(basis)
+
+@st.fragment(run_every=every if auto else None)
+def body() -> None:
+    """화면 본문. 자동 갱신이 켜져 있으면 주기마다 이 부분만 다시 그린다."""
+    if page == PAGES[0]:
+        page_top(basis, exclude_pref, top_count)
+    elif page == PAGES[1]:
+        page_index(basis)
+    else:
+        page_macro()
+    now = dt.datetime.now()
+    st.caption(f"화면 갱신 {now:%Y-%m-%d %H:%M:%S}" + (f" · {every if every < 60 else every // 60}{'초' if every < 60 else '분'}마다 자동 갱신" if auto else " · 자동 갱신 꺼짐"))
+
+
+body()

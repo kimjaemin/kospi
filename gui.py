@@ -1,4 +1,4 @@
-"""코스피 분석기를 전용 창으로 연다. 창을 닫으면 프로그램도 함께 끝난다.
+"""랑랑 코스피 분석기를 전용 창으로 연다. 창을 닫으면 프로그램도 함께 끝난다.
 
 실행: python gui.py  (Mac에서는 '코스피 분석기.app' 더블클릭)
 """
@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-TITLE = "코스피 분석기"
+TITLE = "랑랑 코스피 분석기"
 
 
 def free_port() -> int:
