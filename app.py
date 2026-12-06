@@ -1,4 +1,4 @@
-"""코스피 분석기: 시가총액 상위 종목, 코스피 지수, 시장 지표(공포지수·미 10년물 금리)를 본다.
+"""랑랑 코스피 분석기: 시가총액 상위 종목, 코스피 지수, 시장 지표(공포지수·미 10년물 금리)를 본다.
 
 화면은 정해진 주기로 스스로 다시 그려지고, 실시간 시세가 있으면 최신 값에 반영한다.
 
@@ -24,7 +24,7 @@ UP, DOWN, LINE = "#d6453d", "#2f6fd0", "#2f6fd0"  # 국내 관례: 상승 빨강
 JO = 1e12  # 1조원
 LIVE_TTL = 10  # 실시간 시세를 다시 받는 최소 간격(초)
 
-st.set_page_config(page_title="코스피 분석기", page_icon="📈", layout="wide")
+st.set_page_config(page_title="랑랑 코스피 분석기", page_icon="📈", layout="wide")
 
 
 # ---------- 데이터 ----------
@@ -462,7 +462,7 @@ def page_macro() -> None:
 # ---------- 화면 ----------
 PAGES = ["시가총액 상위 종목", "코스피 지수", "시장 지표(공포지수·금리)"]
 with st.sidebar:
-    st.header("코스피 분석기")
+    st.header("랑랑 코스피 분석기")
     page = st.radio("보기", PAGES)
     basis = "일별"
     if page != PAGES[2]:

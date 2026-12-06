@@ -3,7 +3,7 @@
 DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$DIR" || exit 1
 if [ ! -x .venv/bin/python ]; then
-  osascript -e 'display dialog "처음 실행 준비가 필요합니다. 같은 폴더의 run.command를 한 번 실행한 뒤 다시 열어 주세요." buttons {"확인"} default button 1 with title "코스피 분석기"'
+  osascript -e 'display dialog "처음 실행 준비가 필요합니다. 같은 폴더의 run.command를 한 번 실행한 뒤 다시 열어 주세요." buttons {"확인"} default button 1 with title "랑랑 코스피 분석기"'
   exit 1
 fi
 exec .venv/bin/python gui.py >> "$DIR/gui.log" 2>&1
