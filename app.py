@@ -205,6 +205,12 @@ def show_chart(fig: go.Figure, key: str, timeline: bool = False) -> None:
     """
     fig.update_layout(uirevision=key, dragmode="zoom")
     if timeline:
+        xs = [x for t in fig.data for x in (t.x[0], t.x[-1])]  # 기간 단추가 마지막 날짜부터 거꾸로 세도록 가로 범위를 자료에 맞춘다
+        lo, hi = pd.Timestamp(min(xs)), pd.Timestamp(max(xs))
+        fig.update_xaxes(range=[lo, hi + (hi - lo) * 0.003],
+                         tickformatstops=[dict(dtickrange=[None, 86400000 * 20], value="%m-%d"),
+                                          dict(dtickrange=[86400000 * 20, "M11"], value="%Y-%m"),
+                                          dict(dtickrange=["M11", None], value="%Y")])
         fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.07),
                          rangeselector=dict(buttons=RANGE_BUTTONS, x=0, y=1.02, yanchor="bottom"))
         fig.update_yaxes(fixedrange=False)
