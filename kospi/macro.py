@@ -3,6 +3,7 @@
 먼저 미국 세인트루이스 연준 FRED의 공개 CSV(VIXCLS, DGS10)를 받고, 받지 못하면 네이버 금융 이력을 쓴다.
 네이버 이력: VIX는 일별 종가(12년), 미 10년물은 일별 종가(최근 약 3년)와 그 이전의 주별 종가(10년)를
 거래일에 채운 값이다. FRED 값이 저장돼 있으면 네이버 이력은 빈 칸만 채운다.
+네이버 VIX 이력은 2011-01-03부터라, 그 이전(2004-12 ~ 2010-12)은 FRED VIXCLS에서 한 번 받아 둔 data/macro_seed.csv 로 채운다.
 미 10년물은 미국 재무부가 고시하는 일별 수익률(10 Yr)을 받을 수 있으면 그 값으로 덮어쓴다(FRED DGS10 과 같은 자료).
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ import requests
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MACRO_FILE = DATA_DIR / "macro.csv"
+SEED_FILE = DATA_DIR / "macro_seed.csv"  # 네이버에 없는 옛 구간(VIX 2004-12 ~ 2010-12, FRED VIXCLS에서 한 번 받아 둔 값)
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 SERIES = {
     "VIX": {"fred": "VIXCLS", "name": "공포지수 (VIX)", "unit": "", "digits": 2},
@@ -165,9 +167,13 @@ def treasury_history(first_year: int, last_year: int) -> pd.DataFrame | None:
 
 
 def load_macro() -> pd.DataFrame:
-    if not MACRO_FILE.exists():
-        return pd.DataFrame(columns=COLS)
-    return pd.read_csv(MACRO_FILE, parse_dates=["Date"])
+    """저장된 일별 값. 받아 둔 옛 구간(SEED_FILE)이 있으면 저장본의 빈 칸을 그것으로 채워 돌려준다."""
+    df = pd.read_csv(MACRO_FILE, parse_dates=["Date"]) if MACRO_FILE.exists() else pd.DataFrame(columns=COLS)
+    if not SEED_FILE.exists():
+        return df
+    seed = pd.read_csv(SEED_FILE, parse_dates=["Date"]).set_index("Date").reindex(columns=list(SERIES)).astype(float)
+    out = df.set_index("Date").reindex(columns=list(SERIES)).astype(float).combine_first(seed)
+    return out.rename_axis("Date").sort_index().reset_index()[COLS]
 
 
 def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None, fill_only: bool = False) -> tuple[pd.DataFrame, int]:
@@ -187,7 +193,7 @@ def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None, fill_only: 
     out = out[out["Date"] >= start].dropna(how="all", subset=list(SERIES)).reset_index(drop=True)[COLS]
     DATA_DIR.mkdir(exist_ok=True)
     out.to_csv(MACRO_FILE, index=False)
-    return out, len(out) - len(cur)
+    return out, max(len(out) - len(cur), 0)
 
 
 def update_macro(today: pd.Timestamp | None = None, full: bool | None = None) -> tuple[pd.DataFrame, int]:
