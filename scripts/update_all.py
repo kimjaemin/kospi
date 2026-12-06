@@ -14,11 +14,11 @@ from kospi import marcap as mc  # noqa: E402
 from scripts import build_web_data  # noqa: E402
 
 failed = []
-for name, fn in [("시가총액", mc.update_top), ("코스피 지수", kidx.update_index), ("종목 지표", kfund.update_fundamentals),
+for name, fn in [("시가총액", mc.update_top), ("최근 거래일 시세", mc.update_recent), ("코스피 지수", kidx.update_index), ("종목 지표", kfund.update_fundamentals),
                  ("공포지수·국채금리", kmacro.update_macro)]:
     try:
         df, added = fn()
-        print(f"{name}: {added}건 추가, 최근 {str(df['Date'].max())[:10]}")
+        print(f"{name}: {added}건 추가, 최근 {str(df['Date'].max())[:10] if len(df) else '없음'}")
     except Exception:
         traceback.print_exc()
         failed.append(name)

@@ -180,7 +180,7 @@ const opts = (list, sel, fmt = v => v) => list.map(v => `<option value="${v}" ${
 
 async function viewTop(el) {
   const first = META.topFirst, last = META.topLast;
-  const foot = `<footer>시가총액 ${dash(first)} ~ ${dash(last)} · 출처 한국거래소 전종목 시세(marcap 데이터셋) · 지표 네이버 금융, 주요 제품 KIND</footer>`;
+  const foot = `<footer>시가총액 ${dash(first)} ~ ${dash(last)} · 출처 한국거래소 전종목 시세(marcap 데이터셋)${META.topOfficial && META.topOfficial < last ? ` · ${dash(META.topOfficial)} 이후는 네이버 금융 일별 시세(정규장 종가, 장중에는 갱신 시점의 현재가)로 계산한 임시 값` : ""} · 지표 네이버 금융, 주요 제품 KIND</footer>`;
   if (state.basis === "D") {
     let want = state.day || last; if (want > last) want = last; if (want < first) want = first;
     const year = async y => (y >= +first.slice(0, 4) && y <= +last.slice(0, 4)) ? load(`top/${y}.json`) : null;

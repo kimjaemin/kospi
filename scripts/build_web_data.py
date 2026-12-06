@@ -86,6 +86,7 @@ def main() -> None:
     dump(OUT / "meta.json", {
         "fundDate": fund["date"],
         "topFirst": f"{dates.min():%Y%m%d}", "topLast": f"{dates.max():%Y%m%d}",
+        "topOfficial": f"{mc.load_top(with_recent=False)['Date'].max():%Y%m%d}",  # 원본(marcap)의 마지막 날. 그 뒤는 일별 시세로 채운 임시 값
         "indexLast": f"{idx['Date'].max():%Y%m%d}" if len(idx) else None,
         "macroLast": f"{macro['Date'].max():%Y%m%d}" if len(macro) else None,
         "built": pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M"),

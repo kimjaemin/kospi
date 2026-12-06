@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import re
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -14,6 +16,8 @@ import requests
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 TOP_FILE = DATA_DIR / "kospi_top30.parquet"
+RECENT_FILE = DATA_DIR / "kospi_top30_recent.csv"  # 원본이 아직 올라오지 않은 최근 거래일의 임시 값
+PRICE_URL = "https://fchart.stock.naver.com/sise.nhn"
 RAW_URL = "https://raw.githubusercontent.com/FinanceData/marcap/master/data/marcap-{year}.parquet"
 KEEP = 30
 COLS = ["Date", "Rank", "Code", "Name", "Close", "ChangesRatio", "Marcap", "Stocks"]
@@ -30,10 +34,77 @@ def extract_top(raw: pd.DataFrame, keep: int = KEEP) -> pd.DataFrame:
     return df[COLS].reset_index(drop=True)
 
 
-def load_top() -> pd.DataFrame:
+def load_top(with_recent: bool = True) -> pd.DataFrame:
+    """저장된 상위 종목. with_recent 이면 원본보다 최근인 임시 거래일(update_recent)도 붙인다."""
     if not TOP_FILE.exists():
         return pd.DataFrame(columns=COLS)
-    return pd.read_parquet(TOP_FILE)
+    df = pd.read_parquet(TOP_FILE)
+    if with_recent and RECENT_FILE.exists() and len(df):
+        try:
+            rec = pd.read_csv(RECENT_FILE, dtype={"Code": str}, parse_dates=["Date"])
+            rec = rec[rec["Date"] > df["Date"].max()]
+            if len(rec):
+                df = pd.concat([df, rec[COLS].astype(df.dtypes.to_dict())], ignore_index=True)
+        except Exception:
+            pass  # 임시 값이 깨졌으면 원본만 쓴다
+    return df
+
+
+def fetch_daily_close(code: str, count: int = 15, timeout: int = 15) -> pd.Series:
+    """종목의 최근 일별 종가(네이버 금융 일별 시세, 한국거래소 정규장 기준). 장중에는 오늘 값이 현재가다."""
+    r = requests.get(PRICE_URL, params={"symbol": code, "timeframe": "day", "count": count, "requestType": 0},
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+    r.raise_for_status()
+    rows = [x.split("|") for x in re.findall(r'<item data="(.*?)"', r.text)]
+    s = pd.Series({pd.Timestamp(x[0]): float(x[4]) for x in rows if len(x) >= 5 and float(x[4]) > 0})
+    return s.sort_index()
+
+
+def build_recent(base: pd.DataFrame, closes: dict[str, pd.Series]) -> pd.DataFrame:
+    """원본의 마지막 거래일(base)과 종목별 일별 종가로 그 뒤 거래일들의 상위 종목 표를 만든다.
+
+    시가총액은 상장주식수(원본 마지막 날 기준) × 종가로 구한다. 종목의 90% 이상 값이 있는 날만 쓴다.
+    """
+    last = base["Date"].max()
+    px = pd.DataFrame(closes).sort_index()
+    px = px[[c for c in base["Code"] if c in px.columns]]
+    out = []
+    for day in px.index[px.index > last]:
+        prev = px[px.index < day].ffill().iloc[-1] if (px.index < day).any() else None
+        d = base[base["Code"].isin(px.columns)].copy()
+        d["Close"] = d["Code"].map(px.loc[day])
+        d = d.dropna(subset=["Close"])
+        if len(d) < 0.9 * len(base):
+            continue
+        if prev is not None:
+            d["ChangesRatio"] = ((d["Close"] / d["Code"].map(prev) - 1) * 100).round(2)
+        d["Marcap"] = d["Stocks"] * d["Close"]
+        d["Date"] = day
+        d["Rank"] = d["Marcap"].rank(method="first", ascending=False).astype(int)
+        out.append(d.sort_values("Rank"))
+    return pd.concat(out, ignore_index=True)[COLS] if out else pd.DataFrame(columns=COLS)
+
+
+def update_recent() -> tuple[pd.DataFrame, int]:
+    """원본(marcap)이 하루 이틀 늦게 올라오는 동안, 그 사이 거래일을 일별 시세로 채워 둔다.
+
+    (임시 값, 채운 거래일 수)를 돌려준다. 원본이 올라오면 load_top 이 임시 값을 쓰지 않는다.
+    """
+    cur = load_top(with_recent=False)
+    if cur.empty:
+        return pd.DataFrame(columns=COLS), 0
+    base = cur[cur["Date"] == cur["Date"].max()]
+    closes = {}
+    for code in base["Code"]:
+        try:
+            closes[code] = fetch_daily_close(code)
+        except Exception:
+            pass  # 일부 종목을 못 받아도 나머지로 만든다
+        time.sleep(0.1)
+    rec = build_recent(base, closes) if closes else pd.DataFrame(columns=COLS)
+    DATA_DIR.mkdir(exist_ok=True)
+    rec.to_csv(RECENT_FILE, index=False)
+    return rec, rec["Date"].nunique()
 
 
 def fetch_year(year: int, timeout: int = 120) -> pd.DataFrame:
@@ -45,7 +116,7 @@ def fetch_year(year: int, timeout: int = 120) -> pd.DataFrame:
 def update_top(today: dt.date | None = None) -> tuple[pd.DataFrame, int]:
     """저장된 마지막 날짜 이후의 데이터를 내려받아 덧붙인다. (전체 데이터, 추가된 거래일 수)를 돌려준다."""
     today = today or dt.date.today()
-    cur = load_top()
+    cur = load_top(with_recent=False)
     last = cur["Date"].max() if len(cur) else pd.Timestamp("1995-01-01")
     parts = [cur]
     for year in range(max(last.year, 1995), today.year + 1):

@@ -42,7 +42,10 @@ def get_top() -> tuple[pd.DataFrame, str | None]:
     if len(df) and df["Date"].max() >= last_weekday(dt.datetime.now()):
         return df, None
     try:
-        return mc.update_top()[0], None
+        mc.update_top()
+        if mc.load_top(with_recent=False)["Date"].max() < last_weekday(dt.datetime.now()):
+            mc.update_recent()  # 원본이 아직이면 최근 거래일을 일별 시세로 채운다
+        return mc.load_top(), None
     except Exception as e:  # 오프라인이어도 저장된 데이터로 계속 쓴다
         return df, f"시가총액 데이터를 새로 받지 못해 저장된 데이터를 보여줍니다. ({type(e).__name__})"
 
@@ -494,7 +497,7 @@ with st.sidebar:
         st.caption("이 설치본에는 실시간 시세 기능이 없어 저장된 일별 데이터만 자동으로 갱신합니다.")
     if st.button("데이터 새로 받기"):
         st.cache_data.clear()
-        for name, fn, unit in [("시가총액", mc.update_top, "거래일 추가"), ("코스피 지수", kidx.update_index, "거래일 추가"),
+        for name, fn, unit in [("시가총액", mc.update_top, "거래일 추가"), ("최근 거래일 시세", mc.update_recent, "거래일 채움"), ("코스피 지수", kidx.update_index, "거래일 추가"),
                              ("공포지수·국채금리", refresh_macro, "일 추가"),
                              ("종목 지표", kfund.update_fundamentals, "종목"), ("실적·전망치", kearn.update_earnings, "종목")]:
             try:

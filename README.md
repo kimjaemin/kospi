@@ -25,6 +25,7 @@ Python 3.10 이상이 필요합니다.
 
 ## 데이터
 
+- 최근 거래일: marcap 원본은 하루 이틀 늦게 올라오므로, 그 사이 거래일은 상위 30종목의 네이버 금융 일별 시세(정규장 종가, 장중에는 현재가)와 상장주식수로 계산해 `data/kospi_top30_recent.csv` 에 임시로 둡니다. 원본이 올라오면 원본 값으로 바뀝니다.
 - 시가총액: 한국거래소 전종목 시세를 모은 [marcap 데이터셋](https://github.com/FinanceData/marcap) (1995-05-02~). 코스피 일자별 상위 30종목만 `data/kospi_top30.parquet` 에 보관합니다.
 - 종목 지표: 네이버 금융(업종 분류, PER·PBR·EPS·BPS)과 KIND 상장법인목록(주요 제품). `data/kospi_fundamentals.csv` 에 최신 스냅샷만 보관합니다. 업종 평균은 같은 업종의 코스피 보통주로 계산합니다(PER = 시가총액 합 ÷ 순이익 합, PBR = 시가총액 합 ÷ 순자산 합, EPS = 단순평균). 네이버가 표시하는 동일업종 PER은 코스닥을 포함하고 전일 종가 기준이라 값이 다를 수 있습니다.
 - 시장 지표: 미국 세인트루이스 연준 FRED의 공개 CSV(VIXCLS, DGS10). 최근 12년 치를 `data/macro.csv` 에 보관하며, FRED에는 보통 1~2 영업일 늦게 올라옵니다.
@@ -37,4 +38,4 @@ Python 3.10 이상이 필요합니다.
 
 아이폰에서는 Safari로 위 주소를 연 뒤 공유 버튼 → "홈 화면에 추가"를 누르면 앱처럼 설치됩니다.
 
-데이터는 GitHub Actions(`.github/workflows/update-data.yml`)가 평일 18:30과 매일 08:00(한국 시간)에 받아 `docs/data/` 를 다시 만듭니다. 웹앱은 열어 두면 5분마다 새 데이터가 올라왔는지 확인해 자동으로 반영합니다(웹앱의 값은 실시간 시세가 아니라 일별 종가입니다). 직접 만들려면 `python scripts/update_all.py` 를 실행합니다.
+데이터는 GitHub Actions(`.github/workflows/update-data.yml`)가 평일 장중 30분마다, 평일 18:30, 매일 08:00(한국 시간)에 받아 `docs/data/` 를 다시 만듭니다. 웹앱은 열어 두면 5분마다 새 데이터가 올라왔는지 확인해 자동으로 반영합니다(웹앱의 값은 실시간 시세가 아니라 일별 종가입니다). 직접 만들려면 `python scripts/update_all.py` 를 실행합니다.
