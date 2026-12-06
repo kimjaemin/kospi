@@ -1,9 +1,8 @@
 """시장 지표: 공포지수(VIX)와 미국 10년물 국채금리의 일별 값. data/macro.csv 에 보관한다.
 
-원본은 미국 세인트루이스 연준 FRED의 공개 CSV(로그인·키 불필요)다.
-- VIXCLS: Cboe 변동성지수(VIX) 종가
-- DGS10: 미국 국채 10년 만기 수익률(%, 미 재무부 고시)
-FRED에는 보통 1~2 영업일 늦게 올라온다. 그 사이의 값은 실시간 시세(kospi/live.py)가 메운다.
+먼저 미국 세인트루이스 연준 FRED의 공개 CSV(VIXCLS, DGS10)를 받고, 받지 못하면 네이버 금융 이력을 쓴다.
+네이버 이력: VIX는 일별 종가(12년), 미 10년물은 일별 종가(최근 약 3년)와 그 이전의 주별 종가(10년)를
+거래일에 채운 값이다. FRED 값이 저장돼 있으면 네이버 이력은 빈 칸만 채운다.
 """
 from __future__ import annotations
 
@@ -22,11 +21,15 @@ SERIES = {
     "US10Y": {"fred": "DGS10", "name": "미국 10년물 국채금리", "unit": "%", "digits": 2},
 }
 COLS = ["Date", *SERIES]
+NAVER_API = "https://api.stock.naver.com"
+NAVER_FRONT = "https://m.stock.naver.com/front-api"
+NAVER_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"}
+VIX_CODE, US10Y_CODE = ".VIX", "US10YT=RR"
 KEEP_YEARS = 12  # 10년 평균을 내고도 여유가 있게 보관
 YEARS = 10
 
 
-def fetch_fred(series_id: str, start: str, timeout: int = 15, retries: int = 2) -> pd.Series:
+def fetch_fred(series_id: str, start: str, timeout: int = 10, retries: int = 1) -> pd.Series:
     """FRED 일별 값. 휴일은 비어 있어 뺀다."""
     for i in range(retries):
         try:
@@ -43,6 +46,91 @@ def fetch_fred(series_id: str, start: str, timeout: int = 15, retries: int = 2) 
             if i == retries - 1:
                 raise
             time.sleep(2 * (i + 1))
+
+
+def _num(v) -> float | None:
+    try:
+        return float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _naver_get(url: str, timeout: int = 15, **params):
+    r = requests.get(url, params=params or None, headers=NAVER_HEADERS, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def _close_series(rows) -> pd.Series:
+    """[{localDate: 'YYYYMMDD', closePrice: 값}, …] → 날짜순 종가"""
+    s = pd.Series({pd.Timestamp(str(r["localDate"])[:8]): _num(r.get("closePrice")) for r in rows or []}, dtype=float)
+    return s.dropna().sort_index()
+
+
+def naver_vix_history(start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
+    rows = _naver_get(f"{NAVER_API}/chart/foreign/index/{VIX_CODE}/day",
+                      startDateTime=f"{start:%Y%m%d}0000", endDateTime=f"{end:%Y%m%d}0000")
+    return _close_series(rows)
+
+
+def naver_us10y_daily(start: pd.Timestamp, max_pages: int = 60) -> pd.Series:
+    """일별 종가 표(한 쪽에 60일). 네이버는 최근 약 3년치만 준다."""
+    out = {}
+    for page in range(1, max_pages + 1):
+        rows = _naver_get(f"{NAVER_API}/marketindex/bond/{US10Y_CODE}/prices", page=page, pageSize=60)
+        for r in rows:
+            v = _num(r.get("closePrice"))
+            if v is not None and r.get("localTradedAt"):
+                out[pd.Timestamp(r["localTradedAt"][:10])] = v
+        if len(rows) < 60 or min(out, default=start) <= start:
+            break
+        time.sleep(0.2)
+    s = pd.Series(out, dtype=float).sort_index()
+    return s[s.index >= start]
+
+
+def naver_us10y_weekly() -> pd.Series:
+    """최근 10년 주별 종가(네이버 10년 차트)."""
+    res = _naver_get(f"{NAVER_FRONT}/chart/pricesByPeriod", reutersCode=US10Y_CODE, category="bond",
+                     chartInfoType="governmentBond", scriptChartType="areaYearTen").get("result") or {}
+    return _close_series(res.get("priceInfos"))
+
+
+def naver_us10y_history(start: pd.Timestamp, calendar: pd.DatetimeIndex | None = None) -> pd.Series:
+    """일별 종가가 있는 구간은 그대로, 그 이전은 주별 종가를 다음 주별 값 전까지의 거래일에 채운다."""
+    daily = naver_us10y_daily(start)
+    try:
+        weekly = naver_us10y_weekly()
+    except Exception:
+        weekly = pd.Series(dtype=float)
+    if len(daily):
+        weekly = weekly[weekly.index < daily.index.min()]
+    weekly = weekly[weekly.index >= start]
+    if not len(weekly):
+        return daily
+    last = daily.index.min() if len(daily) else weekly.index.max() + pd.Timedelta(days=1)
+    days = calendar if calendar is not None and len(calendar) else pd.bdate_range(weekly.index.min(), last)
+    days = days[(days >= weekly.index.min()) & (days < last)].union(weekly.index)
+    return pd.concat([weekly.reindex(days).ffill(), daily]).sort_index()
+
+
+def fetch_naver_history(today: pd.Timestamp | None = None) -> pd.DataFrame | None:
+    """네이버 금융의 최근 KEEP_YEARS년 일별 VIX·미 10년물. 열: Date, VIX, US10Y. 둘 다 못 받으면 None."""
+    end = (today or pd.Timestamp.today().normalize()) + pd.Timedelta(days=1)
+    start = end - pd.DateOffset(years=KEEP_YEARS)
+    try:
+        vix = naver_vix_history(start, end)
+    except Exception:
+        vix = pd.Series(dtype=float)
+    try:
+        us10y = naver_us10y_history(start, vix.index if len(vix) else None)
+    except Exception:
+        us10y = pd.Series(dtype=float)
+    if not len(vix) and not len(us10y):
+        return None
+    out = pd.concat({"VIX": vix, "US10Y": us10y}, axis=1).sort_index()
+    out.index.name = "Date"
+    return out.reset_index()
 
 
 def load_macro() -> pd.DataFrame:
@@ -72,10 +160,19 @@ def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None, fill_only: 
 
 
 def update_macro(today: pd.Timestamp | None = None) -> tuple[pd.DataFrame, int]:
-    """FRED에서 최근 KEEP_YEARS년 값을 받아 저장본과 합친다. (전체 데이터, 추가된 날짜 수)를 돌려준다."""
+    """최근 KEEP_YEARS년 값을 받아 저장본과 합친다. (전체 데이터, 추가된 날짜 수)를 돌려준다.
+
+    FRED를 먼저 받고, 안 되면 네이버 금융 이력으로 저장본의 빈 칸만 채운다.
+    """
     today = today or pd.Timestamp.today().normalize()
     start = f"{today - pd.DateOffset(years=KEEP_YEARS):%Y-%m-%d}"
-    new = pd.concat([fetch_fred(v["fred"], start).rename(k) for k, v in SERIES.items()], axis=1)
+    try:
+        new = pd.concat([fetch_fred(v["fred"], start).rename(k) for k, v in SERIES.items()], axis=1)
+    except Exception:
+        hist = fetch_naver_history(today)
+        if hist is None:
+            raise
+        return merge_save(hist, today, fill_only=True)
     new.index.name = "Date"
     return merge_save(new.reset_index(), today)
 
