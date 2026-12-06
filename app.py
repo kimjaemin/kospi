@@ -185,6 +185,33 @@ def analysis_section(d: pd.DataFrame) -> None:
     st.caption(kana.CRITERIA)
 
 
+# ---------- 차트 공통: 확대·축소 ----------
+ZOOM_HELP = "그래프 확대·축소: 마우스 휠(트랙패드는 두 손가락 위아래)로 확대·축소, 끌어서 구간 확대, 두 번 클릭하면 처음 크기로 돌아갑니다."
+CHART_CONFIG = {"scrollZoom": True, "displaylogo": False, "doubleClick": "reset",
+                "modeBarButtonsToRemove": ["select2d", "lasso2d"]}
+RANGE_BUTTONS = [dict(count=1, label="1개월", step="month", stepmode="backward"),
+                 dict(count=6, label="6개월", step="month", stepmode="backward"),
+                 dict(count=1, label="1년", step="year", stepmode="backward"),
+                 dict(count=3, label="3년", step="year", stepmode="backward"),
+                 dict(count=5, label="5년", step="year", stepmode="backward"),
+                 dict(count=10, label="10년", step="year", stepmode="backward"),
+                 dict(step="all", label="전체")]
+
+
+def show_chart(fig: go.Figure, key: str, timeline: bool = False) -> None:
+    """확대·축소가 되는 차트를 그린다. 자동 갱신으로 다시 그려져도 보던 확대 상태를 유지한다.
+
+    timeline: 가로축이 날짜이면 기간 단추와 아래쪽 범위 막대를 붙인다.
+    """
+    fig.update_layout(uirevision=key, dragmode="zoom")
+    if timeline:
+        fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.07),
+                         rangeselector=dict(buttons=RANGE_BUTTONS, x=0, y=1.02, yanchor="bottom"))
+        fig.update_yaxes(fixedrange=False)
+        fig.update_layout(margin=dict(t=40))
+    st.plotly_chart(fig, width="stretch", key=key, config=CHART_CONFIG)
+
+
 # ---------- 시가총액 상위 종목 ----------
 def fund_table(codes: pd.Series) -> tuple[pd.DataFrame, str | None]:
     """종목코드 순서대로 사업분야·PER·PBR·EPS와 업종 평균을 붙인 표와 지표 기준일."""
@@ -253,7 +280,7 @@ def detail(top: pd.DataFrame, day: pd.Timestamp, title: str, live_at: pd.Timesta
     ))
     fig.update_layout(height=80 + 30 * n, margin=dict(l=0, r=50, t=10, b=0), xaxis_title="시가총액(조원)",
                       yaxis=dict(autorange="reversed"))
-    st.plotly_chart(fig, width="stretch")
+    show_chart(fig, "top_bar")
 
 
 def matrix(top: pd.DataFrame, days: pd.DatetimeIndex, fmt: str, caption: str) -> None:
@@ -323,7 +350,8 @@ def index_charts(d: pd.DataFrame, basis: str, label_fmt: str) -> None:
     ))
     fig.update_layout(height=420, margin=dict(l=0, r=10, t=10, b=0), yaxis_title="코스피 지수(종가)",
                       hovermode="x")
-    st.plotly_chart(fig, width="stretch")
+    st.caption(ZOOM_HELP)
+    show_chart(fig, f"index_line_{basis}", timeline=True)
     if basis != "일별":
         b = d.dropna(subset=["ChangePct"])
         fig2 = go.Figure(go.Bar(
@@ -334,7 +362,7 @@ def index_charts(d: pd.DataFrame, basis: str, label_fmt: str) -> None:
         fig2.update_layout(height=300, margin=dict(l=0, r=10, t=10, b=0), yaxis_title=f"{basis[:-1]}간 등락률(%)",
                            xaxis=dict(type="category", nticks=20))
         st.caption("등락률은 직전 기간 종가 대비입니다. 빨강은 상승, 파랑은 하락입니다.")
-        st.plotly_chart(fig2, width="stretch")
+        show_chart(fig2, f"index_bar_{basis}")
 
 
 def page_index(basis: str) -> None:
@@ -408,12 +436,19 @@ def page_index(basis: str) -> None:
 
 
 # ---------- 시장 지표: 공포지수·미 10년물 금리 ----------
+def _position(pctile: float) -> str:
+    return f"상위 {max(round(100 - pctile), 1)}%" if pctile >= 50 else f"하위 {max(round(pctile), 1)}%"
+
+
 def macro_block(df: pd.DataFrame, key: str, quote: dict | None) -> pd.Series:
     info = kmacro.SERIES[key]
     unit = info["unit"]
     qday = (quote.get("day") or quote["time"].normalize()) if quote else None  # 미국 지표는 현지 날짜로 맞춘다
-    s = kmacro.history(df, key, quote["price"] if quote else None, qday)
-    m = kmacro.summary(s)
+    cur = quote["price"] if quote else None
+    hist = {y: kmacro.history(df, key, cur, qday, years=y) for y in kmacro.PERIODS}
+    stats = {y: kmacro.summary(h) for y, h in hist.items()}
+    s = hist[max(kmacro.PERIODS)]
+    m = stats[min(kmacro.PERIODS)]
     st.subheader(info["name"])
     if not m:
         st.info("데이터가 아직 없습니다. '데이터 새로 받기'를 눌러 주세요.")
@@ -421,31 +456,36 @@ def macro_block(df: pd.DataFrame, key: str, quote: dict | None) -> pd.Series:
     live = bool(quote) and qday == m["date"]
     prev = quote.get("prev") if live and quote.get("prev") else m["prev"]
     gap = "p" if unit == "%" else ""  # 금리 차이는 %포인트
-    c = st.columns(4)
-    c[0].metric(f"현재 (실시간 {quote['time']:%m-%d %H:%M})" if live else f"최근 값 ({m['date']:%Y-%m-%d} 종가)",
-                f"{m['current']:.2f}{unit}", f"{m['current'] - prev:+.2f}{unit}{gap} (전일 대비)", delta_color="inverse")
-    c[1].metric("최근 10년 평균", f"{m['mean']:.2f}{unit}")
-    c[2].metric("10년 평균 대비", f"{m['diff']:+.2f}{unit}{gap}", f"{m['diff_pct']:+.1f}%", delta_color="inverse")
-    c[3].metric("10년 중 위치", f"상위 {max(round(100 - m['pctile']), 1)}%" if m["pctile"] >= 50 else f"하위 {max(round(m['pctile']), 1)}%",
-                help="최근 10년의 일별 값 가운데 지금 값이 놓인 자리입니다. '상위 10%'는 지금보다 높았던 날이 10%뿐이라는 뜻입니다. 1% 안쪽은 1%로 표시합니다.")
-    word = "높습니다" if m["diff"] > 0 else "낮습니다"
-    text = (f"현재 **{m['current']:.2f}{unit}** 로 최근 10년 평균 **{m['mean']:.2f}{unit}** 보다 "
-            f"**{abs(m['diff']):.2f}{unit}{gap}({abs(m['diff_pct']):.1f}%) {word}**. "
-            f"최근 10년({m['first']:%Y-%m-%d}~) 범위는 {m['min']:.2f}{unit}({m['min_date']:%Y-%m-%d}) ~ "
-            f"{m['max']:.2f}{unit}({m['max_date']:%Y-%m-%d}), 중앙값은 {m['median']:.2f}{unit} 입니다.")
-    if key == "VIX":
-        text += f" 지금 수준은 통상 **{kmacro.vix_level(m['current'])}** 구간으로 봅니다."
-    st.markdown(text)
+    st.metric(f"현재 (실시간 {quote['time']:%m-%d %H:%M})" if live else f"최근 값 ({m['date']:%Y-%m-%d} 종가)",
+              f"{m['current']:.2f}{unit}", f"{m['current'] - prev:+.2f}{unit}{gap} (전일 대비)", delta_color="inverse")
+    lines = []
+    for y, t in stats.items():
+        # 자료가 그 기간을 다 채우지 못하면 실제 시작 시점을 밝힌다
+        label = f"{y}년" if kmacro.covers(t, y) else f"{y}년(자료 {t['first']:%Y-%m}~)"
+        c = st.columns(4)
+        c[0].metric(f"최근 {label} 평균", f"{t['mean']:.2f}{unit}")
+        c[1].metric(f"{y}년 평균 대비", f"{t['diff']:+.2f}{unit}{gap}", f"{t['diff_pct']:+.1f}%", delta_color="inverse")
+        c[2].metric(f"{y}년 중 위치", _position(t["pctile"]),
+                    help="그 기간의 일별 값 가운데 지금 값이 놓인 자리입니다. '상위 10%'는 지금보다 높았던 날이 10%뿐이라는 뜻입니다. 1% 안쪽은 1%로 표시합니다.")
+        c[3].metric(f"{y}년 범위", f"{t['min']:.2f} ~ {t['max']:.2f}{unit}")
+        word = "높습니다" if t["diff"] > 0 else "낮습니다"
+        lines.append(f"- 최근 {label} 평균 **{t['mean']:.2f}{unit}** 보다 **{abs(t['diff']):.2f}{unit}{gap}({abs(t['diff_pct']):.1f}%) {word}**. "
+                     f"범위는 {t['min']:.2f}{unit}({t['min_date']:%Y-%m-%d}) ~ {t['max']:.2f}{unit}({t['max_date']:%Y-%m-%d}), "
+                     f"중앙값 {t['median']:.2f}{unit}.")
+    text = f"현재 **{m['current']:.2f}{unit}**" + (f" · 지금 수준은 통상 **{kmacro.vix_level(m['current'])}** 구간으로 봅니다." if key == "VIX" else "")
+    st.markdown(text + "\n" + "\n".join(lines))
     fig = go.Figure(go.Scatter(x=s.index, y=s.values, mode="lines", line=dict(color=LINE, width=1.5), name=info["name"],
                                hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f}" + unit + "<extra></extra>"))
-    fig.add_hline(y=m["mean"], line_dash="dash", line_color="#888", annotation_text=f"10년 평균 {m['mean']:.2f}{unit}",
-                  annotation_position="top left")
-    fig.add_trace(go.Scatter(x=[m["date"]], y=[m["current"]], mode="markers+text", marker=dict(color=UP, size=9),
-                             text=[f"{m['current']:.2f}{unit}"], textposition="middle left", name="현재",
-                             hovertemplate="현재 %{y:.2f}" + unit + "<extra></extra>"))
-    fig.update_layout(height=340, margin=dict(l=0, r=10, t=10, b=0), showlegend=False, hovermode="x",
+    for (y, t), dash_style, color in zip(stats.items(), ["dash", "dot"], ["#666", "#b26a00"]):
+        fig.add_trace(go.Scatter(x=[t["first"], t["date"]], y=[t["mean"]] * 2, mode="lines",
+                                 line=dict(color=color, width=1.5, dash=dash_style), name=f"{y}년 평균 {t['mean']:.2f}{unit}",
+                                 hovertemplate=f"{y}년 평균 {t['mean']:.2f}{unit}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[m["date"]], y=[m["current"]], mode="markers", marker=dict(color=UP, size=9),
+                             name=f"현재 {m['current']:.2f}{unit}", hovertemplate="현재 %{y:.2f}" + unit + "<extra></extra>"))
+    fig.update_layout(height=400, margin=dict(l=0, r=10, t=10, b=0), hovermode="x",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.12, x=0),
                       yaxis_title=info["name"] + (f"({unit})" if unit else ""))
-    st.plotly_chart(fig, width="stretch", key=f"macro_{key}")
+    show_chart(fig, f"macro_{key}", timeline=True)
     return s
 
 
@@ -456,25 +496,24 @@ def page_macro() -> None:
     q = live_indices()
     st.title("시장 지표: 공포지수와 미국 10년물 국채금리")
     stored = f"{df['Date'].max():%Y-%m-%d}" if len(df) else "없음"
-    st.caption(f"최근 10년 일별 종가의 평균과 지금 값을 비교합니다. 저장된 마지막 날짜 {stored}."
+    st.caption(f"최근 10년·20년 일별 종가의 평균과 지금 값을 비교합니다. 저장된 마지막 날짜 {stored}. " + ZOOM_HELP
                + (f" 🟢 현재 값은 실시간 시세({(q.get('VIX') or q.get('US10Y')).get('source', '')}, 거래소 사정에 따라 15분 안팎 지연될 수 있음)입니다." if q.get("VIX") or q.get("US10Y")
                   else " 실시간 시세를 받지 못해 저장된 최근 종가를 보여줍니다."))
     series = {key: macro_block(df, key, q.get(key)) for key in kmacro.SERIES}
     st.caption("VIX는 미국 S&P 500 옵션에 반영된 향후 30일 예상 변동성으로, 흔히 '공포지수'라고 부릅니다. "
                "통상 15 미만은 안정, 20 이상은 불안, 30 이상은 공포 구간으로 봅니다. "
                "미국 10년물 국채금리는 10년 만기 미 국채의 시장 수익률입니다. 평균은 단순 산술평균이며 투자 권유가 아닙니다. "
-               "일별 값은 미국 세인트루이스 연준 FRED에서 받고, 받지 못하면 네이버 금융 이력을 씁니다. "
-               "네이버 이력을 쓸 때 미 10년물의 최근 약 3년 이전 구간은 주별 종가를 채운 값이라, 그 구간의 최저·최고와 '10년 중 위치'는 일별 기준과 조금 다를 수 있습니다.")
+               "일별 값은 미국 세인트루이스 연준 FRED에서 받고, 받지 못하면 VIX는 네이버 금융, 미 10년물은 미국 재무부 고시 값(없는 날은 네이버 금융)을 씁니다.")
     if not any(len(s) for s in series.values()):  # 저장본도 실시간 값도 없으면 표를 만들지 않는다
         return
     table = pd.concat(series, axis=1, sort=True).rename(columns={k: v["name"] for k, v in kmacro.SERIES.items()})
     table.index.name = "날짜"
     table = table.sort_index(ascending=False).reset_index()
     table["날짜"] = table["날짜"].dt.strftime("%Y-%m-%d")
-    with st.expander("최근 10년 일별 값 보기"):
+    with st.expander("최근 20년 일별 값 보기"):
         st.dataframe(table, hide_index=True, width="stretch",
                      column_config={c: st.column_config.NumberColumn(format="%.2f") for c in table.columns[1:]})
-    st.download_button("CSV 내려받기", table.to_csv(index=False).encode("utf-8-sig"), "macro_10y.csv", "text/csv")
+    st.download_button("CSV 내려받기", table.to_csv(index=False).encode("utf-8-sig"), "macro_20y.csv", "text/csv")
 
 
 # ---------- 화면 ----------
