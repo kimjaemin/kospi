@@ -26,7 +26,7 @@ KEEP_YEARS = 12  # 10년 평균을 내고도 여유가 있게 보관
 YEARS = 10
 
 
-def fetch_fred(series_id: str, start: str, timeout: int = 30, retries: int = 3) -> pd.Series:
+def fetch_fred(series_id: str, start: str, timeout: int = 15, retries: int = 2) -> pd.Series:
     """FRED 일별 값. 휴일은 비어 있어 뺀다."""
     for i in range(retries):
         try:
@@ -51,21 +51,35 @@ def load_macro() -> pd.DataFrame:
     return pd.read_csv(MACRO_FILE, parse_dates=["Date"])
 
 
-def update_macro(today: pd.Timestamp | None = None) -> tuple[pd.DataFrame, int]:
-    """최근 KEEP_YEARS년 값을 받아 저장본과 합친다. (전체 데이터, 추가된 날짜 수)를 돌려준다."""
+def merge_save(new: pd.DataFrame, today: pd.Timestamp | None = None) -> tuple[pd.DataFrame, int]:
+    """새로 받은 일별 값(Date, VIX, US10Y)을 저장본과 합쳐 저장한다. 같은 날짜는 새 값이 이긴다."""
     today = today or pd.Timestamp.today().normalize()
-    start = f"{today - pd.DateOffset(years=KEEP_YEARS):%Y-%m-%d}"
+    start = today - pd.DateOffset(years=KEEP_YEARS)
     cur = load_macro()
-    new = pd.concat([fetch_fred(v["fred"], start).rename(k) for k, v in SERIES.items()], axis=1)
-    new.index.name = "Date"
-    out = new.reset_index()
-    if len(cur):  # 받은 구간 밖의 저장본은 그대로 둔다
-        out = pd.concat([cur[~cur["Date"].isin(out["Date"])], out], ignore_index=True)
-    out = out[out["Date"] >= pd.Timestamp(start)].dropna(how="all", subset=list(SERIES))
-    out = out.sort_values("Date").reset_index(drop=True)[COLS]
+    new = new.copy()
+    new["Date"] = pd.to_datetime(new["Date"]).dt.normalize()
+    for k in SERIES:
+        if k not in new:
+            new[k] = float("nan")
+    out = new[COLS]
+    if len(cur):
+        both = cur.set_index("Date").reindex(cur["Date"].tolist() + [d for d in out["Date"] if d not in set(cur["Date"])])
+        both.update(out.set_index("Date"))  # 새 값이 비어 있는 칸은 저장본을 그대로 둔다
+        out = both.rename_axis("Date").reset_index()
+    out = out[out["Date"] >= start].dropna(how="all", subset=list(SERIES))
+    out = out.drop_duplicates("Date", keep="last").sort_values("Date").reset_index(drop=True)[COLS]
     DATA_DIR.mkdir(exist_ok=True)
     out.to_csv(MACRO_FILE, index=False)
     return out, len(out) - len(cur)
+
+
+def update_macro(today: pd.Timestamp | None = None) -> tuple[pd.DataFrame, int]:
+    """FRED에서 최근 KEEP_YEARS년 값을 받아 저장본과 합친다. (전체 데이터, 추가된 날짜 수)를 돌려준다."""
+    today = today or pd.Timestamp.today().normalize()
+    start = f"{today - pd.DateOffset(years=KEEP_YEARS):%Y-%m-%d}"
+    new = pd.concat([fetch_fred(v["fred"], start).rename(k) for k, v in SERIES.items()], axis=1)
+    new.index.name = "Date"
+    return merge_save(new.reset_index(), today)
 
 
 def history(df: pd.DataFrame, key: str, current: float | None = None,

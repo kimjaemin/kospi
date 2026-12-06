@@ -82,6 +82,17 @@ def get_analysis() -> tuple[dict, str | None]:
     return kana.build_all(fund, earn), earn.get("date")
 
 
+def refresh_macro() -> tuple[pd.DataFrame, int]:
+    """공포지수·국채금리 일별 값을 새로 받는다. FRED가 안 되면 실시간 시세 모듈의 일별 이력으로 대신한다."""
+    try:
+        return kmacro.update_macro()
+    except Exception:
+        hist = klive.macro_history()
+        if hist is None or not len(hist):
+            raise
+        return kmacro.merge_save(hist)
+
+
 @st.cache_data(ttl=3600, show_spinner="공포지수·국채금리를 확인하는 중…")
 def get_macro() -> tuple[pd.DataFrame, str | None]:
     df = kmacro.load_macro()
@@ -89,7 +100,7 @@ def get_macro() -> tuple[pd.DataFrame, str | None]:
     if len(df) and df["Date"].max() >= last_weekday(dt.datetime.now()) - pd.Timedelta(days=2):
         return df, None
     try:
-        return kmacro.update_macro()[0], None
+        return refresh_macro()[0], None
     except Exception as e:
         return df, f"공포지수·국채금리를 새로 받지 못해 저장된 데이터를 보여줍니다. ({type(e).__name__})"
 
@@ -442,13 +453,15 @@ def page_macro() -> None:
     q = live_indices()
     st.title("시장 지표: 공포지수와 미국 10년물 국채금리")
     stored = f"{df['Date'].max():%Y-%m-%d}" if len(df) else "없음"
-    st.caption(f"최근 10년 일별 종가의 평균과 지금 값을 비교합니다. 일별 값 출처는 미국 세인트루이스 연준 FRED(VIXCLS, DGS10), 저장된 마지막 날짜 {stored}."
-               + (" 🟢 현재 값은 실시간 시세(야후 파이낸스, 거래소 사정에 따라 15분 안팎 지연)입니다." if q.get("VIX") or q.get("US10Y")
+    st.caption(f"최근 10년 일별 종가의 평균과 지금 값을 비교합니다. 저장된 마지막 날짜 {stored}."
+               + (f" 🟢 현재 값은 실시간 시세({(q.get('VIX') or q.get('US10Y')).get('source', '')}, 거래소 사정에 따라 15분 안팎 지연될 수 있음)입니다." if q.get("VIX") or q.get("US10Y")
                   else " 실시간 시세를 받지 못해 저장된 최근 종가를 보여줍니다."))
     series = {key: macro_block(df, key, q.get(key)) for key in kmacro.SERIES}
     st.caption("VIX는 미국 S&P 500 옵션에 반영된 향후 30일 예상 변동성으로, 흔히 '공포지수'라고 부릅니다. "
                "통상 15 미만은 안정, 20 이상은 불안, 30 이상은 공포 구간으로 봅니다. "
                "미국 10년물 국채금리는 10년 만기 미 국채의 시장 수익률입니다. 평균은 단순 산술평균이며 투자 권유가 아닙니다.")
+    if not any(len(s) for s in series.values()):  # 저장본도 실시간 값도 없으면 표를 만들지 않는다
+        return
     table = pd.concat(series, axis=1).rename(columns={k: v["name"] for k, v in kmacro.SERIES.items()})
     table.index.name = "날짜"
     table = table.sort_index(ascending=False).reset_index()
@@ -480,7 +493,7 @@ with st.sidebar:
     if st.button("데이터 새로 받기"):
         st.cache_data.clear()
         for name, fn, unit in [("시가총액", mc.update_top, "거래일 추가"), ("코스피 지수", kidx.update_index, "거래일 추가"),
-                             ("공포지수·국채금리", kmacro.update_macro, "일 추가"),
+                             ("공포지수·국채금리", refresh_macro, "일 추가"),
                              ("종목 지표", kfund.update_fundamentals, "종목"), ("실적·전망치", kearn.update_earnings, "종목")]:
             try:
                 with st.spinner(f"{name} 받는 중…"):

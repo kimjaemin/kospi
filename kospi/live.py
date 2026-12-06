@@ -13,3 +13,8 @@ def index_quotes() -> dict:
 
 def stock_quotes(codes) -> dict:
     return {}
+
+
+def macro_history():
+    """최근 10년 이상의 VIX·미 10년물 일별 값(Date, VIX, US10Y). 껍데기라서 None."""
+    return None
