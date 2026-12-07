@@ -125,6 +125,37 @@ def live_stocks(codes: tuple[str, ...]) -> dict:
         return {}
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def intraday_flows(codes: tuple[str, ...], day: str) -> dict:
+    """종목별 오늘 장중 흐름(5분 간격 가격 목록). 못 받은 종목은 빠진다."""
+    out = {}
+    for code in codes:
+        try:
+            s = mc.intraday(code, pd.Timestamp(day))
+            if len(s) > 1:
+                out[code] = [float(v) for v in s.values]
+        except Exception:
+            pass
+    return out
+
+
+def price_moves(codes, prices) -> list[str]:
+    """직전 갱신 때의 현재가와 견준 변동(▲ 500 같은 글자). 처음이거나 그대로면 빈칸."""
+    seen = st.session_state.setdefault("tick_px", {})
+    shown = st.session_state.setdefault("tick_move", {})  # 종목별 (가격, 표시 글자): 같은 가격으로 다시 그릴 때 유지
+    out = []
+    for code, px in zip(codes, prices):
+        was = seen.get(code)
+        if was is not None and was != px:
+            d = px - was
+            shown[code] = (px, f"{'▲' if d > 0 else '▼'} {abs(d):,.0f}")
+        elif code in shown and shown[code][0] != px:
+            shown.pop(code)
+        seen[code] = px
+        out.append(shown[code][1] if code in shown else "")
+    return out
+
+
 def with_live_top(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Timestamp | None]:
     """가장 최근 거래일의 상위 종목에 실시간 현재가를 반영한 하루치를 덧붙인다(또는 그날을 바꾼다).
 
@@ -249,6 +280,11 @@ def detail(top: pd.DataFrame, day: pd.Timestamp, title: str, live_at: pd.Timesta
         "순위": d["Rank"].values, "종목명": d["Name"].values, "종목코드": d["Code"].values,
         "시가총액(조원)": d["조원"].values, px: d["Close"].values, "등락률(%)": d["ChangesRatio"].values,
     })
+    if live:  # 실시간으로 바뀌는 모습: 직전 갱신 대비 변동과 오늘 장중 흐름
+        flows = intraday_flows(tuple(d["Code"]), f"{day:%Y-%m-%d}")
+        table["직전 대비(원)"] = price_moves(d["Code"].values, d["Close"].values)
+        if flows:
+            table["오늘 흐름"] = [flows.get(c, []) + [float(p)] if c in flows else None for c, p in zip(d["Code"], d["Close"])]
     if fund_day:
         table.insert(3, "사업분야(업종)", f["Sector"].values)
         for src, col in [("PER", "PER"), ("S_PER", "업종 PER"), ("PBR", "PBR"), ("S_PBR", "업종 PBR"),
@@ -260,6 +296,8 @@ def detail(top: pd.DataFrame, day: pd.Timestamp, title: str, live_at: pd.Timesta
         table, hide_index=True, width="stretch", height=38 + 35 * n,
         column_config={
             px: won, "등락률(%)": two, "시가총액(조원)": st.column_config.NumberColumn(format="%.1f"),
+            "오늘 흐름": st.column_config.LineChartColumn("오늘 흐름", help="오늘 09:00부터 지금까지의 가격 흐름(5분 간격)입니다.", width="small"),
+            "직전 대비(원)": st.column_config.TextColumn("직전 대비(원)", help="바로 앞 갱신 때의 현재가에서 얼마나 움직였는지입니다. 다음 변동이 있을 때까지 남아 있습니다."),
             "PER": two, "업종 PER": two, "PBR": two, "업종 PBR": two, "EPS(원)": won, "업종 평균 EPS(원)": won,
         },
     )
@@ -273,7 +311,7 @@ def detail(top: pd.DataFrame, day: pd.Timestamp, title: str, live_at: pd.Timesta
         st.caption(note)
     else:
         st.caption("사업분야와 PER·PBR·EPS 데이터를 아직 받지 못했습니다. '데이터 새로 받기'를 눌러 주세요.")
-    st.download_button("CSV 내려받기", table.to_csv(index=False).encode("utf-8-sig"),
+    st.download_button("CSV 내려받기", table.drop(columns=["오늘 흐름"], errors="ignore").to_csv(index=False).encode("utf-8-sig"),
                        f"kospi_top{n}_{day:%Y%m%d}.csv", "text/csv")
     if fund_day and abs((pd.Timestamp(fund_day) - day).days) <= 7:  # 분석은 최신 자료 기준이라 최근 날짜에서만 보여준다
         analysis_section(d)

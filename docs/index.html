@@ -63,6 +63,15 @@ h2 { font-size: 16px; margin: 0; text-wrap: balance; }
 .stat .k { color: var(--muted); font-size: 12px; }
 .stat .v { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .up { color: var(--up); } .down { color: var(--down); }
+.spark { display: block; width: 96px; height: 30px; margin: 4px 0 0 auto; } .spark.big { width: 100%; height: auto; max-width: 420px; margin: 6px 0; }
+.spark polyline { fill: none; stroke: var(--muted, #888); stroke-width: 1.5; vector-effect: non-scaling-stroke; } .spark circle { fill: var(--muted, #888); }
+.spark.up polyline { stroke: var(--up); } .spark.up circle { fill: var(--up); } .spark.down polyline { stroke: var(--down); } .spark.down circle { fill: var(--down); }
+.spark .base { stroke: var(--grid); stroke-width: 1; stroke-dasharray: 3 3; } .spark text { font-size: 10px; fill: currentColor; opacity: .7; }
+.mv { font-size: .8em; font-weight: 600; } .mv span { font-weight: 400; opacity: .65; }
+@keyframes tu { from { background: color-mix(in srgb, var(--up) 28%, transparent); } to { background: transparent; } }
+@keyframes td { from { background: color-mix(in srgb, var(--down) 28%, transparent); } to { background: transparent; } }
+li.tick.tu { animation: tu 2.5s ease-out; } li.tick.td { animation: td 2.5s ease-out; }
+@media (prefers-reduced-motion: reduce) { li.tick { animation: none !important; } }
 .live { display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--up); color: #fff; font-size: .78em; font-weight: 600; line-height: 1.6; }
 /* 시총 순위 목록 */
 .rank { list-style: none; margin: 0; padding: 0; }
@@ -138,8 +147,8 @@ let cache = {};
 // 데이터 파일은 만든 시각을 주소에 붙여, 새 데이터가 올라오면 브라우저에 남은 옛 사본을 쓰지 않게 한다
 // 장중에는 몇 분마다 새로 만든 파일(LIVE.files)이 저장소의 live 가지에 올라온다. 그 파일들은 거기서 받는다
 const load = path => cache[path] || (cache[path] = fetch((LIVE && LIVE.files.includes(path) ? LIVE.base : "data/") + path + (META ? "?v=" + encodeURIComponent(META.built) : "")).then(r => { if (!r.ok) throw new Error(path); return r.json(); }));
-let META, LIVE = null, IDX, MACRO = null, FUND = { date: null, sectors: [], stocks: {} };
-const CHECK_MS = 90 * 1000; // 새 데이터 확인 주기
+let META, LIVE = null, INTRA = null, IDX, MACRO = null, FUND = { date: null, sectors: [], stocks: {} };
+const CHECK_MS = 75 * 1000; // 새 데이터 확인 주기
 const REPO = "kimjaemin/kospi", RAW = "https://raw.githubusercontent.com/" + REPO + "/";
 const getJson = async (url, opt) => { const r = await fetch(url, opt); if (!r.ok) throw new Error(url); return r.json(); };
 async function liveMeta() { // live 가지의 최신 커밋 주소로 받는다(가지 이름 주소는 몇 분 늦게 바뀐다). 없거나 실패하면 null
@@ -156,6 +165,8 @@ async function latest() { // 사이트에 올라간 데이터와 장중 데이�
   if (live && live.meta.built > site.built) return { meta: Object.assign({}, live.meta, { fundDate: site.fundDate, macroLast: site.macroLast, macroBuilt: site.built }), live: { base: live.base, files: live.meta.files } };
   return { meta: site, live: null };
 }
+const OPEN = new Set(); // 펼쳐 둔 종목. 새 데이터로 다시 그려도 펼친 채로 둔다
+document.addEventListener("toggle", e => { const c = e.target.dataset && e.target.dataset.code; if (c) e.target.open ? OPEN.add(c) : OPEN.delete(c); }, true);
 const isLiveDay = key => !!(META && META.live && String(key) === META.topLast);
 const liveAt = () => META.built.slice(11);
 
@@ -177,22 +188,49 @@ function fundOf(code) { // 종목 지표와 업종 평균
   const s = FUND.sectors[f[0]] || [null, 0, null, null, null];
   return { sector: s[0], count: s[1], sPer: s[2], sPbr: s[3], sEps: s[4], per: f[1], pbr: f[2], eps: f[3], products: f[4] };
 }
+/* 오늘 장중 흐름: 작은 꺾은선(전일 종가 기준선 포함). big 이면 시간 눈금과 고가·저가도 적는다 */
+function spark(code, r, big) {
+  const v = INTRA && INTRA.s[code]; if (!v) return "";
+  const pts = []; v.forEach((p, i) => { if (p != null) pts.push([INTRA.t[i], p]); }); if (pts.length < 2) return "";
+  const prev = r.close / (1 + r.chg / 100), W = big ? 320 : 96, H = big ? 120 : 30, pad = big ? 16 : 2;
+  const min = t => +t.slice(0, 2) * 60 + +t.slice(2), x0 = 540, x1 = 930; // 09:00 ~ 15:30
+  const ps = pts.map(p => p[1]), lo = Math.min(prev, ...ps), hi = Math.max(prev, ...ps), span = hi - lo || 1;
+  const X = t => ((min(t) - x0) / (x1 - x0) * (W - 2) + 1).toFixed(1), Y = p => (pad + (hi - p) / span * (H - 2 * pad)).toFixed(1);
+  const last = pts[pts.length - 1], c = last[1] > prev ? "up" : last[1] < prev ? "down" : "";
+  let extra = "";
+  if (big) { const iH = ps.indexOf(Math.max(...ps)), iL = ps.indexOf(Math.min(...ps));
+    extra = ["0900", "1200", "1530"].map(t => `<text x="${X(t)}" y="${H - 2}" text-anchor="${t === "0900" ? "start" : t === "1530" ? "end" : "middle"}">${t.slice(0, 2)}:${t.slice(2)}</text>`).join("") +
+      `<text x="${X(pts[iH][0])}" y="${Y(ps[iH]) - 4}" text-anchor="middle">고 ${num(ps[iH])}</text><text x="${X(pts[iL][0])}" y="${+Y(ps[iL]) + 11}" text-anchor="middle">저 ${num(ps[iL])}</text>`; }
+  return `<svg class="spark ${c}${big ? " big" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(r.name)} 오늘 장중 흐름">
+    <line class="base" x1="1" x2="${W - 1}" y1="${Y(prev)}" y2="${Y(prev)}"/><polyline points="${pts.map(p => X(p[0]) + "," + Y(p[1])).join(" ")}"/><circle cx="${X(last[0])}" cy="${Y(last[1])}" r="${big ? 3 : 2}"/>${extra}</svg>`;
+}
+let TICK = { day: null, px: {}, d: {} }; // 직전에 받은 현재가와 그 뒤 변동(종목코드별)
+function ticks(key, rows) {
+  if (TICK.day !== key) TICK = { day: key, px: {}, d: {} };
+  if (TICK.built !== META.built) { TICK.built = META.built; TICK.d = {};
+    for (const r of rows) { const was = TICK.px[r.code]; if (was != null && was !== r.close) TICK.d[r.code] = r.close - was; TICK.px[r.code] = r.close; } }
+  return TICK.d;
+}
 function rankCard(title, key, rows) {
   const max = rows.length ? rows[0].cap : 1, sum = rows.reduce((s, r) => s + r.cap, 0);
+  const live = isLiveDay(key), moved = live ? ticks(key, rows) : {}, hasIntra = live && INTRA && INTRA.day === String(key);
+  const nMoved = Object.keys(moved).length;
   const stale = FUND.date && Math.abs(new Date(FUND.date) - new Date(dash(key))) > 7 * 864e5;
   const item = (r, i) => { const f = fundOf(r.code);
-    return `<li><span class="n">${i + 1}</span>
+    const dv = moved[r.code], sp = hasIntra ? spark(r.code, r) : "";
+    return `<li${dv ? ` class="tick ${dv > 0 ? "tu" : "td"}"` : ""}><span class="n">${i + 1}</span>
       <div><div class="name">${esc(r.name)}<span class="code">${r.code}</span></div>
         ${f ? `<div class="sec">${esc(f.sector || "업종 정보 없음")} · PER ${val(f.per)} · PBR ${val(f.pbr)}</div>` : ""}
         <div class="bar" style="width:${(r.cap / max * 100).toFixed(1)}%"></div></div>
-      <div class="r"><div class="cap">${num(jo(r.cap), 1)}조</div><div class="px">${num(r.close)}원 <span class="${cls(r.chg)}">${pct(r.chg)}</span></div></div>
-      ${f ? `<details><summary>지표와 업종 평균</summary>
-        <div class="scroll"><table><thead><tr><th></th><th>PER</th><th>PBR</th><th>EPS(원)</th></tr></thead><tbody>
+      <div class="r"><div class="cap">${num(jo(r.cap), 1)}조</div><div class="px">${num(r.close)}원 <span class="${cls(r.chg)}">${pct(r.chg)}</span></div>${dv ? `<div class="mv ${cls(dv)}">${dv > 0 ? "▲" : "▼"} ${num(Math.abs(dv))}원 <span>직전 대비</span></div>` : ""}${sp}</div>
+      ${f || sp ? `<details${OPEN.has(r.code) ? " open" : ""} data-code="${r.code}"><summary>${sp ? "오늘 흐름 · " : ""}지표와 업종 평균</summary>
+        ${sp ? `<p class="prod"><b>오늘 장중 흐름</b> 점선은 전일 종가(${num(Math.round(r.close / (1 + r.chg / 100)))}원)입니다.</p>${spark(r.code, r, true)}` : ""}
+        ${!f ? "" : `<div class="scroll"><table><thead><tr><th></th><th>PER</th><th>PBR</th><th>EPS(원)</th></tr></thead><tbody>
           <tr><td>${esc(r.name)}</td><td>${val(f.per)}</td><td>${val(f.pbr)}</td><td>${val(f.eps, 0)}</td></tr>
           <tr><td>업종 평균 (${f.count}종목)</td><td>${val(f.sPer)}</td><td>${val(f.sPbr)}</td><td>${val(f.sEps, 0)}</td></tr></tbody></table></div>
-        ${f.products ? `<p class="prod"><b>주요 제품·사업</b> ${esc(f.products)}</p>` : ""}</details>` : ""}</li>`; };
+        ${f.products ? `<p class="prod"><b>주요 제품·사업</b> ${esc(f.products)}</p>` : ""}`}</details>` : ""}</li>`; };
   return `<section class="card"><h2>${esc(title)}</h2>
-    <p class="sub">${isLiveDay(key) ? `<span class="live">장중</span> ${dash(key)} ${liveAt()} 기준 현재가` : `기준일 ${dash(key)} 종가`} · 상위 ${rows.length}개 합계 ${num(jo(sum), 1)}조원</p>
+    <p class="sub">${isLiveDay(key) ? `<span class="live">장중</span> ${dash(key)} ${liveAt()} 기준 현재가${nMoved ? ` · 방금 ${nMoved}종목 가격 변동` : ""}` : `기준일 ${dash(key)} 종가`} · 상위 ${rows.length}개 합계 ${num(jo(sum), 1)}조원</p>
     <ol class="rank">${rows.map(item).join("")}</ol>
     ${FUND.date ? `<p class="note">${stale ? `<b>업종과 PER·PBR·EPS는 ${dash(key)} 당시 값이 아니라 ${FUND.date} 기준 최신 값입니다.</b> ` : `업종과 PER·PBR·EPS는 ${FUND.date} 기준입니다. `}업종은 네이버 금융 분류이고, 업종 평균은 같은 업종의 코스피 보통주로 계산합니다(PER = 시가총액 합 ÷ 순이익 합, PBR = 시가총액 합 ÷ 순자산 합, EPS = 단순평균). 적자이면 PER은 비어 있습니다.</p>` : ""}</section>`;
 }
@@ -458,7 +496,7 @@ async function render() {
     if (state.page === "top") { await viewTop(box); if (mine !== token) return; el.replaceChildren(...box.childNodes); }
     else if (state.page === "macro") { await viewMacro(box); if (mine !== token) return; el.replaceChildren(...box.childNodes); redraw && redraw(); }
     else viewIndex(el);
-    if (mine === token && META) el.insertAdjacentHTML("beforeend", `<footer>데이터 갱신 ${esc(META.built)} · ${META.live ? "지금은 장중입니다. 오늘 값은 2~3분마다 올라오는 현재가이고, " : "장중에는 2~3분마다 현재가가 올라옵니다. "}열어 두면 새 데이터를 자동으로 반영합니다.</footer>`);
+    if (mine === token && META) el.insertAdjacentHTML("beforeend", `<footer>데이터 갱신 ${esc(META.built)} · ${META.live ? "지금은 장중입니다. 오늘 값은 1분쯤마다 올라오는 현재가이고, " : "장중에는 1분쯤마다 현재가가 올라옵니다. "}열어 두면 새 데이터를 자동으로 반영합니다.</footer>`);
   } catch (e) { if (mine === token) el.innerHTML = `<p class="msg">데이터를 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 다시 열어 주세요.</p>`; console.error(e); }
 }
 document.querySelectorAll("#seg-page button").forEach(b => b.onclick = () => { state.page = b.dataset.v; render(); });
@@ -466,6 +504,7 @@ document.querySelectorAll("#seg-basis button").forEach(b => b.onclick = () => { 
 let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => redraw && redraw(), 150); });
 async function boot(pick) {
   pick = pick || await latest(); META = pick.meta; LIVE = pick.live; IDX = await load("index.json");
+  INTRA = null; if (LIVE && LIVE.files.includes("intraday.json")) { try { INTRA = await load("intraday.json"); } catch (e) {} }
   try { FUND = await load("fund.json"); } catch (e) {} // 지표가 없어도 순위는 보여준다
   if (state.n !== 10) state.n = 20;
   const y = window.scrollY; await render(); if (y) window.scrollTo(0, y);

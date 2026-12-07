@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main  # 대기하다 시작한 실행도 최신 main 에서 시작하게 한다(앞 실행의 데이터 커밋과 충돌 방지)
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

@@ -1,4 +1,4 @@
-"""장중에 몇 분마다 현재가를 받아 웹앱의 일별 데이터에 반영한다. GitHub Actions(live.yml)가 실행한다.
+"""장중에 1분쯤마다 현재가를 받아 웹앱의 일별 데이터에 반영한다. GitHub Actions(live.yml)가 실행한다.
 
 오늘 값이 들어가는 파일(올해 시가총액, 월말 시가총액, 지수)만 다시 만들어 저장소의 live 가지에 올린다.
 live 가지는 커밋 하나짜리로 매번 덮어쓰므로 main 의 기록이 늘지 않고 사이트를 다시 빌드하지도 않는다.
@@ -27,7 +27,7 @@ from scripts import build_web_data  # noqa: E402
 OUT = build_web_data.OUT
 START, END = "0855", "1545"  # 한국 시간. 마감 뒤 한 번 더 받아 정규장 종가로 마무리한다
 HOLIDAY_CHECK = "0920"  # 이 시각이 지나도 오늘 지수가 없으면 휴장일로 본다
-INTERVAL = 150  # 초
+INTERVAL = 60  # 초
 RUN_MINUTES = 50  # 한 번 실행에서 도는 시간. 그 뒤에는 새 실행으로 이어 간다
 BRANCH = "live"
 
@@ -45,6 +45,8 @@ def git(*args: str, env: dict | None = None, text_in: str | None = None) -> str:
 def publish(meta: dict) -> None:
     """오늘 값이 들어간 파일들만 담은 커밋 하나를 live 가지에 덮어쓴다."""
     files = ["index.json", f"top/{meta['topLast'][:4]}.json", "top/monthend.json"]
+    if write_intraday(meta["topLast"]):
+        files.append("intraday.json")
     meta = {**meta, "files": files}
     blobs = {f: git("hash-object", "-w", str(OUT / f)) for f in files}
     blobs["meta.json"] = git("hash-object", "-w", "--stdin", text_in=json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
@@ -56,6 +58,22 @@ def publish(meta: dict) -> None:
     who.update({k.replace("AUTHOR", "COMMITTER"): v for k, v in who.items()})
     commit = git("commit-tree", git("write-tree", env=env), "-m", f"장중 데이터 {meta['built']}", env=who)
     git("push", "--force", "origin", f"{commit}:refs/heads/{BRANCH}")
+
+
+def write_intraday(day: str) -> bool:
+    """상위 종목의 오늘 분 단위 흐름. {day, t:[HHMM], s:{종목코드:[가격 또는 null]}} (방금 update_recent 가 받은 것을 쓴다)"""
+    series = {}
+    for code in list(mc._MINUTES):
+        s = mc.intraday(code, pd.Timestamp(day), fetch=False)
+        if len(s):
+            series[code] = s
+    if not series:
+        return False
+    df = pd.DataFrame(series).sort_index()
+    build_web_data.dump(OUT / "intraday.json", {
+        "day": day, "t": list(df.index),
+        "s": {c: [None if pd.isna(v) else int(v) for v in df[c]] for c in df.columns}})
+    return True
 
 
 def once() -> dict:

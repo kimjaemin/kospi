@@ -59,12 +59,37 @@ def fetch_regular_close(code: str, start: pd.Timestamp, end: pd.Timestamp, timeo
                      params={"startDateTime": f"{start:%Y%m%d}0900", "endDateTime": f"{end:%Y%m%d}{REGULAR_END}"},
                      headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"})
     r.raise_for_status()
-    out = {}
+    out, ticks = {}, {}
     for x in r.json() or []:  # 시간순. 15:30 뒤는 시간외·대체거래소 체결이라 버린다
         t = str(x["localDateTime"])
         if t[8:12] <= REGULAR_END and x.get("currentPrice"):
             out[pd.Timestamp(t[:8])] = float(x["currentPrice"])
+            ticks[t[:12]] = float(x["currentPrice"])
+    _MINUTES[code] = ticks
     return pd.Series(out, dtype=float)
+
+
+_MINUTES: dict[str, dict[str, float]] = {}  # 종목별로 마지막에 받은 분 단위 시세 {yyyymmddHHMM: 가격}
+
+
+def intraday(code: str, day: pd.Timestamp, step: int = 5, fetch: bool = True) -> pd.Series:
+    """그날 정규장의 분 단위 흐름(색인 "HHMM", step 분 간격의 마지막 체결가와 가장 최근 값).
+
+    fetch 가 False 면 방금 fetch_regular_close·fetch_daily_close 가 받아 둔 것만 쓴다.
+    """
+    day = pd.Timestamp(day)
+    if fetch or code not in _MINUTES:
+        fetch_regular_close(code, day, day)
+    key = f"{day:%Y%m%d}"
+    ticks = {k[8:]: v for k, v in _MINUTES.get(code, {}).items() if k.startswith(key)}
+    if not ticks:
+        return pd.Series(dtype=float)
+    s = pd.Series(ticks).sort_index()
+    slot = [f"{(int(k[:2]) * 60 + int(k[2:])) // step * step:04d}" for k in s.index]  # 같은 칸에서는 마지막 값
+    out = s.groupby(slot).last()
+    out.index = [f"{int(k) // 60:02d}{int(k) % 60:02d}" for k in out.index]
+    out.index = list(out.index[:-1]) + [s.index[-1]]  # 마지막 점은 실제 체결 시각
+    return out
 
 
 def fetch_daily_close(code: str, count: int = 15, timeout: int = 15) -> pd.Series:
