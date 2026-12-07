@@ -63,6 +63,7 @@ h2 { font-size: 16px; margin: 0; text-wrap: balance; }
 .stat .k { color: var(--muted); font-size: 12px; }
 .stat .v { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .up { color: var(--up); } .down { color: var(--down); }
+.live { display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--up); color: #fff; font-size: .78em; font-weight: 600; line-height: 1.6; }
 /* 시총 순위 목록 */
 .rank { list-style: none; margin: 0; padding: 0; }
 .rank li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
@@ -135,9 +136,28 @@ const save = () => { try { localStorage.setItem("kospi-state", JSON.stringify(st
 
 let cache = {};
 // 데이터 파일은 만든 시각을 주소에 붙여, 새 데이터가 올라오면 브라우저에 남은 옛 사본을 쓰지 않게 한다
-const load = path => cache[path] || (cache[path] = fetch("data/" + path + (META ? "?v=" + encodeURIComponent(META.built) : ""), path === "meta.json" ? { cache: "no-store" } : {}).then(r => { if (!r.ok) throw new Error(path); return r.json(); }));
-let META, IDX, MACRO = null, FUND = { date: null, sectors: [], stocks: {} };
-const CHECK_MS = 5 * 60 * 1000; // 새 데이터 확인 주기
+// 장중에는 몇 분마다 새로 만든 파일(LIVE.files)이 저장소의 live 가지에 올라온다. 그 파일들은 거기서 받는다
+const load = path => cache[path] || (cache[path] = fetch((LIVE && LIVE.files.includes(path) ? LIVE.base : "data/") + path + (META ? "?v=" + encodeURIComponent(META.built) : "")).then(r => { if (!r.ok) throw new Error(path); return r.json(); }));
+let META, LIVE = null, IDX, MACRO = null, FUND = { date: null, sectors: [], stocks: {} };
+const CHECK_MS = 90 * 1000; // 새 데이터 확인 주기
+const REPO = "kimjaemin/kospi", RAW = "https://raw.githubusercontent.com/" + REPO + "/";
+const getJson = async (url, opt) => { const r = await fetch(url, opt); if (!r.ok) throw new Error(url); return r.json(); };
+async function liveMeta() { // live 가지의 최신 커밋 주소로 받는다(가지 이름 주소는 몇 분 늦게 바뀐다). 없거나 실패하면 null
+  try {
+    let ref = "live", q = "?t=" + Date.now();
+    try { const r = await fetch("https://api.github.com/repos/" + REPO + "/commits/live", { headers: { Accept: "application/vnd.github.sha" }, cache: "no-store" });
+      if (r.ok) { const t = (await r.text()).trim(); if (/^[0-9a-f]{40}$/.test(t)) { ref = t; q = ""; } } } catch (e) {}
+    const base = RAW + ref + "/", meta = await getJson(base + "meta.json" + q, q ? { cache: "no-store" } : {});
+    return meta && meta.built && Array.isArray(meta.files) ? { base, meta } : null;
+  } catch (e) { return null; }
+}
+async function latest() { // 사이트에 올라간 데이터와 장중 데이터 중 나중에 만든 쪽을 고른다
+  const [site, live] = await Promise.all([getJson("data/meta.json", { cache: "no-store" }), liveMeta()]);
+  if (live && live.meta.built > site.built) return { meta: Object.assign({}, live.meta, { fundDate: site.fundDate, macroLast: site.macroLast, macroBuilt: site.built }), live: { base: live.base, files: live.meta.files } };
+  return { meta: site, live: null };
+}
+const isLiveDay = key => !!(META && META.live && String(key) === META.topLast);
+const liveAt = () => META.built.slice(11);
 
 /* ---------- 시가총액 ---------- */
 function rowsOf(file, key, exclPref) {
@@ -172,7 +192,7 @@ function rankCard(title, key, rows) {
           <tr><td>업종 평균 (${f.count}종목)</td><td>${val(f.sPer)}</td><td>${val(f.sPbr)}</td><td>${val(f.sEps, 0)}</td></tr></tbody></table></div>
         ${f.products ? `<p class="prod"><b>주요 제품·사업</b> ${esc(f.products)}</p>` : ""}</details>` : ""}</li>`; };
   return `<section class="card"><h2>${esc(title)}</h2>
-    <p class="sub">기준일 ${dash(key)} 종가 · 상위 ${rows.length}개 합계 ${num(jo(sum), 1)}조원</p>
+    <p class="sub">${isLiveDay(key) ? `<span class="live">장중</span> ${dash(key)} ${liveAt()} 기준 현재가` : `기준일 ${dash(key)} 종가`} · 상위 ${rows.length}개 합계 ${num(jo(sum), 1)}조원</p>
     <ol class="rank">${rows.map(item).join("")}</ol>
     ${FUND.date ? `<p class="note">${stale ? `<b>업종과 PER·PBR·EPS는 ${dash(key)} 당시 값이 아니라 ${FUND.date} 기준 최신 값입니다.</b> ` : `업종과 PER·PBR·EPS는 ${FUND.date} 기준입니다. `}업종은 네이버 금융 분류이고, 업종 평균은 같은 업종의 코스피 보통주로 계산합니다(PER = 시가총액 합 ÷ 순이익 합, PBR = 시가총액 합 ÷ 순자산 합, EPS = 단순평균). 적자이면 PER은 비어 있습니다.</p>` : ""}</section>`;
 }
@@ -319,7 +339,7 @@ function viewIndex(el) {
   const unit = { D: "일", M: "월", Y: "연" }[basis], rows = pts.slice().reverse(), cut = 400;
   el.innerHTML = `${controls}
     <section class="card"><div class="stats">
-      <div class="stat"><div class="k">종가 (${dash(lastP.d)})</div><div class="v">${num(lastP.c, 2)}</div></div>
+      <div class="stat"><div class="k">${META.live && lastP.d === IDX.d[IDX.d.length - 1] ? `<span class="live">장중</span> 현재가 (${dash(lastP.d).slice(5)} ${liveAt()})` : `종가 (${dash(lastP.d)})`}</div><div class="v">${num(lastP.c, 2)}</div></div>
       <div class="stat"><div class="k">기간 등락률</div><div class="v ${cls(total)}">${pct(total)}</div></div>
       <div class="stat"><div class="k">기간 최고 (${label(hiP, basis)})</div><div class="v">${num(hiP.h, 2)}</div></div>
       <div class="stat"><div class="k">기간 최저 (${label(loP, basis)})</div><div class="v">${num(loP.l, 2)}</div></div></div></section>
@@ -330,7 +350,7 @@ function viewIndex(el) {
     <footer>코스피 지수 ${dash(IDX.d[0])} ~ ${dash(IDX.d[IDX.d.length - 1])} · 출처 네이버 금융·FinanceDataReader</footer>`;
   let zs = null; // 확대 상태는 창 크기가 바뀌어도 유지한다
   redraw = () => { if (zs) { zs.forEach(z => z.draw()); return; }
-    zs = [zoomable($("#line"), pts.length, (body, a, b) => lineChart(body, pts.slice(a, b + 1), basis))];
+    zs = [zoomable($("#line"), pts.length, (body, a, b) => lineChart(body, pts.slice(a, b + 1), basis), null, "idx:" + basis + ":" + (basis === "D" ? state.range : pts[0].d))];
     if (basis !== "D") zs.push(zoomable($("#bars"), pts.length, (body, a, b) => barChart(body, pts.slice(a, b + 1), basis))); };
   redraw();
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { state.range = b.dataset.r; render(); });
@@ -341,11 +361,13 @@ function viewIndex(el) {
 
 /* ---------- 차트 확대·축소 ---------- */
 // n개 점 가운데 보이는 구간 [a, b]를 관리한다. draw(body, a, b)가 그 구간을 그린다. presets: [[이름, 최근 몇 개(0이면 전체)]]
-function zoomable(host, n, draw, presets) {
+const ZOOM = {}; // 확대해 둔 구간. 새 데이터가 들어와 다시 그려도 보던 구간을 유지한다
+function zoomable(host, n, draw, presets, memo) {
   let a = 0, b = n - 1, preset = null; const min = Math.min(n, 8);
+  const m = memo && ZOOM[memo]; if (m && m.w < n) { b = Math.max(m.w - 1, n - 1 - m.end); a = Math.max(0, b - m.w + 1); }
   host.innerHTML = `<div class="zbar" role="group" aria-label="그래프 확대·축소">${(presets || []).map((p, i) => `<button data-p="${i}">${p[0]}</button>`).join("")}<span class="zctl"><button data-z="l" aria-label="이전 구간">◀</button><button data-z="r" aria-label="다음 구간">▶</button><button data-z="out" aria-label="축소">－</button><button data-z="in" aria-label="확대">＋</button><button data-z="all">전체</button></span></div><div class="zbody"></div>`;
   const body = $(".zbody", host), btn = k => $(`[data-z="${k}"]`, host);
-  const paint = () => { draw(body, a, b); const w = b - a + 1;
+  const paint = () => { draw(body, a, b); const w = b - a + 1; if (memo) ZOOM[memo] = { w, end: n - 1 - b };
     btn("in").disabled = w <= min; btn("out").disabled = btn("all").disabled = w >= n; btn("l").disabled = a <= 0; btn("r").disabled = b >= n - 1;
     host.querySelectorAll("[data-p]").forEach(x => x.setAttribute("aria-pressed", x.dataset.p === String(preset))); };
   const set = (from, width) => { const w = Math.max(min, Math.min(n, Math.round(width))); a = Math.max(0, Math.min(n - w, Math.round(from))); b = a + w - 1; paint(); };
@@ -436,26 +458,27 @@ async function render() {
     if (state.page === "top") { await viewTop(box); if (mine !== token) return; el.replaceChildren(...box.childNodes); }
     else if (state.page === "macro") { await viewMacro(box); if (mine !== token) return; el.replaceChildren(...box.childNodes); redraw && redraw(); }
     else viewIndex(el);
-    if (mine === token && META) el.insertAdjacentHTML("beforeend", `<footer>데이터 갱신 ${esc(META.built)} · 열어 두면 5분마다 새 데이터를 확인해 자동으로 반영합니다.</footer>`);
+    if (mine === token && META) el.insertAdjacentHTML("beforeend", `<footer>데이터 갱신 ${esc(META.built)} · ${META.live ? "지금은 장중입니다. 오늘 값은 2~3분마다 올라오는 현재가이고, " : "장중에는 2~3분마다 현재가가 올라옵니다. "}열어 두면 새 데이터를 자동으로 반영합니다.</footer>`);
   } catch (e) { if (mine === token) el.innerHTML = `<p class="msg">데이터를 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 다시 열어 주세요.</p>`; console.error(e); }
 }
 document.querySelectorAll("#seg-page button").forEach(b => b.onclick = () => { state.page = b.dataset.v; render(); });
 document.querySelectorAll("#seg-basis button").forEach(b => b.onclick = () => { state.basis = b.dataset.v; state.yset = false; state.y0 = state.y1 = null; render(); });
 let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => redraw && redraw(), 150); });
-async function boot() {
-  META = await load("meta.json"); IDX = await load("index.json");
+async function boot(pick) {
+  pick = pick || await latest(); META = pick.meta; LIVE = pick.live; IDX = await load("index.json");
   try { FUND = await load("fund.json"); } catch (e) {} // 지표가 없어도 순위는 보여준다
   if (state.n !== 10) state.n = 20;
-  render();
+  const y = window.scrollY; await render(); if (y) window.scrollTo(0, y);
 }
 // 새 데이터가 올라왔는지 확인하고, 올라왔으면 보던 화면 그대로 다시 그린다
 let checking = false;
 async function refresh() {
   if (checking || document.hidden || !META) return;
   checking = true;
-  try { const r = await fetch("data/meta.json", { cache: "no-store" }); if (!r.ok) return;
-    const m = await r.json();
-    if (m.built !== META.built) { const wasLast = !state.day || state.day >= META.topLast; cache = {}; MACRO = null; META = null; if (wasLast) state.day = null; await boot(); } }
+  try { const pick = await latest(), m = pick.meta, macroNew = (m.macroBuilt || m.built) !== (META.macroBuilt || META.built);
+    if (m.built !== META.built) { const wasLast = !state.day || state.day >= META.topLast; cache = {}; if (macroNew) MACRO = null; if (wasLast) state.day = null;
+      if (state.page === "macro" && !macroNew) { META = m; LIVE = pick.live; return; } // 시장 지표는 장중 파일과 무관하다. 보던 화면을 건드리지 않는다
+      await boot(pick); } }
   catch (e) {} finally { checking = false; }
 }
 setInterval(refresh, CHECK_MS);
