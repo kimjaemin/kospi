@@ -16,6 +16,7 @@ from kospi import marcap as mc  # noqa: E402
 
 OUT = ROOT / "docs" / "data"
 TOP = 20
+LIVE_OPEN, LIVE_CLOSE = "0900", "1535"  # 정규장(한국 시간). 마감 직후 몇 분은 종가가 자리 잡는 시간
 
 
 def dump(path: Path, obj) -> None:
@@ -57,7 +58,9 @@ def pack_fund(fund: pd.DataFrame) -> dict:
     }
 
 
-def main() -> None:
+def main() -> dict:
+    """웹앱 데이터 파일을 만들고 meta 를 돌려준다."""
+    now = pd.Timestamp.now(tz="Asia/Seoul")
     top = mc.load_top()
     top["Rank"] = top.groupby("Date")["Marcap"].rank(method="first", ascending=False).astype(int)
     dates = pd.DatetimeIndex(sorted(top["Date"].unique()))
@@ -83,15 +86,19 @@ def main() -> None:
     dump(OUT / "macro.json", packed)
     fund = pack_fund(kfund.load_fundamentals())
     dump(OUT / "fund.json", fund)
-    dump(OUT / "meta.json", {
+    meta = {
         "fundDate": fund["date"],
         "topFirst": f"{dates.min():%Y%m%d}", "topLast": f"{dates.max():%Y%m%d}",
         "topOfficial": f"{mc.load_top(with_recent=False)['Date'].max():%Y%m%d}",  # 원본(marcap)의 마지막 날. 그 뒤는 일별 시세로 채운 임시 값
         "indexLast": f"{idx['Date'].max():%Y%m%d}" if len(idx) else None,
         "macroLast": f"{macro['Date'].max():%Y%m%d}" if len(macro) else None,
-        "built": pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M"),
-    })
+        "built": now.strftime("%Y-%m-%d %H:%M"),
+    }
+    # 정규장 시간에 만들었고 마지막 날이 오늘이면, 오늘 값은 종가가 아니라 만든 시점의 현재가다
+    meta["live"] = bool(LIVE_OPEN <= now.strftime("%H%M") < LIVE_CLOSE and now.strftime("%Y%m%d") in (meta["topLast"], meta["indexLast"]))
+    dump(OUT / "meta.json", meta)
     print("top", dates.min().date(), "~", dates.max().date(), "| index rows", len(idx))
+    return meta
 
 
 if __name__ == "__main__":
